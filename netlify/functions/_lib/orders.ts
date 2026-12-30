@@ -403,7 +403,11 @@ export function verifyDownload(secret: string, id: string, exp: number, sig: str
 }
 
 export function statusView(d: Deps, o: Order) {
-  const view: { status: OrderStatus; message?: string; downloadUrl?: string; outcome?: Order['outcome'] } = { status: o.status, message: o.message, outcome: o.outcome };
+  // Expose only a monotonically increasing refusal count, never transaction IDs.
+  // A retry uses the same callback/order, but each new explicit refusal grants
+  // at most one additional checkout opening in the browser.
+  const refusals = o.history.filter((h) => h.note === 'Pagamento recusado.').length;
+  const view: { status: OrderStatus; message?: string; downloadUrl?: string; outcome?: Order['outcome']; refusals: number } = { status: o.status, message: o.message, outcome: o.outcome, refusals };
   if (o.status === 'concluido' && o.pdfKey) {
     const exp = Math.floor(now(d).getTime() / 1000) + 24 * 3600;
     view.downloadUrl = `/.netlify/functions/download?id=${encodeURIComponent(o.id)}&exp=${exp}&sig=${signDownload(d.cfg.downloadSecret, o.id, exp)}`;

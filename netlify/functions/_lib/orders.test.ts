@@ -90,7 +90,7 @@ describe('pedido e pagamento', () => {
     const o = (await getOrder(d, r.order.id))!;
     expect(o.status).toBe('aguardando_pagamento');
     expect(o.message).toMatch(/não foi aprovado/);
-    expect(statusView(d, o).outcome).toBe('recusado');
+    expect(statusView(d, o)).toMatchObject({ outcome: 'recusado', refusals: 1 });
     await expect(submitDeepening(d, r.order.id, r.accessToken, {})).rejects.toThrow(/Aguardando confirmação/);
     // Nova tentativa aprovada: some o aviso de recusa.
     await handlePayment(d, paidEvent(r.order.id, 'ev-r2'));

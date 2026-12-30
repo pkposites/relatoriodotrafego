@@ -8,6 +8,7 @@ import Consulting from './pages/Consulting';
 import Landing from './pages/Landing';
 import NotFound from './pages/NotFound';
 import Order from './pages/Order';
+import MyOrders from './pages/MyOrders';
 import Plans from './pages/Plans';
 import Privacy from './pages/Privacy';
 import Quiz from './pages/Quiz';
@@ -22,6 +23,7 @@ const TITLES: Record<string, string> = {
   '/planos': 'Plano de Ação do Tráfego — Relatório do Tráfego',
   '/amostra': 'Plano de exemplo — Relatório do Tráfego',
   '/checkout': 'Pedido — Relatório do Tráfego',
+  '/meus-pedidos': 'Meus pedidos — Relatório do Tráfego',
   '/diagnostico-especialista': 'Diagnóstico com Especialista — Relatório do Tráfego',
   '/solicitar-consultoria': 'Consultoria — Relatório do Tráfego',
   '/admin-demo': 'Painel (demonstração) — Relatório do Tráfego',
@@ -53,6 +55,7 @@ export default function App() {
           <Route path="amostra" element={<Sample />} />
           <Route path="checkout" element={<Checkout />} />
           <Route path="pedido/:id" element={<Order />} />
+          <Route path="meus-pedidos" element={<MyOrders />} />
           <Route path="diagnostico-especialista" element={<SpecialistPlan />} />
           <Route path="solicitar-consultoria" element={<Consulting />} />
           <Route path="admin-demo" element={<AdminDemo />} />

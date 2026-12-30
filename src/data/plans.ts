@@ -24,7 +24,7 @@ export const PRODUCTS: Record<ProductId, Product> = {
     name: 'Plano de Ação do Tráfego',
     // Com a cobrança desligada, o Plano sai grátis por tempo limitado (preço normal informado).
     price: IS_FREE ? 'Grátis' : 'R$ 67,90',
-    priceNote: IS_FREE ? 'por tempo limitado · depois R$ 67,90' : 'pagamento único',
+    priceNote: IS_FREE ? 'por tempo limitado · depois R$ 67,90 + taxa da plataforma' : 'pagamento único de R$ 67,90 + R$ 0,99 de taxa da Cakto · total à vista R$ 68,89 · parcelamento e encargos no checkout',
     tagline: 'Um plano específico para a sua operação: o que corrigir primeiro, como fazer, quem executa e como saber se ficou pronto.',
     features: [
       'Até 3 prioridades, cada uma ligada às suas respostas e números',

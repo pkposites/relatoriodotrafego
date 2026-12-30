@@ -2,6 +2,7 @@ import { ArrowLeft, CheckCircle2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Button, Card, DemoBanner, LinkButton } from '../components/ui';
+import { SupportLink } from '../components/SupportLink';
 import { IS_DEMO } from '../config/env';
 import { fieldOptions, getField, str } from '../domain/questionnaire';
 import { track } from '../lib/analytics';
@@ -80,9 +81,10 @@ export default function Consulting() {
       <div className="mx-auto max-w-lg px-4 py-16 text-center sm:px-6">
         <CheckCircle2 className="mx-auto h-12 w-12 text-ok" aria-hidden />
         <h1 className="mt-4 text-2xl font-bold" role="status">
-          {IS_DEMO ? 'Solicitação de demonstração registrada neste navegador.' : 'Solicitação registrada.'}
+          {IS_DEMO ? 'Solicitação de demonstração registrada neste navegador.' : 'Solicitação salva neste navegador.'}
         </h1>
-        <p className="mt-2 text-ink-soft">{IS_DEMO ? 'Nenhuma mensagem foi enviada. Nesta fase não há agenda nem retorno automático.' : 'O retorno será feito pelo canal que você escolheu.'}</p>
+        <p className="mt-2 text-ink-soft">{IS_DEMO ? 'Nenhuma mensagem foi enviada. Nesta fase não há agenda nem retorno automático.' : 'Não há envio automático. Encaminhe sua solicitação à equipe pelo canal de atendimento abaixo.'}</p>
+        {!IS_DEMO && <div className="mt-4"><SupportLink /></div>}
         <LinkButton to="/" variant="secondary" className="mt-6">Voltar ao início</LinkButton>
       </div>
     );

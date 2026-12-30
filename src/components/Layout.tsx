@@ -1,6 +1,7 @@
 import { Link, NavLink, Outlet, useLocation } from 'react-router-dom';
 import { ConsentBanner, ConsentReset } from './ConsentBanner';
 import { Logo } from './Logo';
+import { SupportLink } from './SupportLink';
 import { btnClass } from './ui';
 import { IS_DEMO } from '../config/env';
 
@@ -24,6 +25,7 @@ function Header() {
               Planos
             </NavLink>
           )}
+          {!inQuiz && <NavLink to="/meus-pedidos" className="hidden rounded-lg px-3 py-2 text-sm font-semibold text-ink-soft hover:text-ink sm:inline-block">Meus pedidos</NavLink>}
           {inQuiz ? (
             <span className="chip bg-brand-50 text-brand-700">Diagnóstico online</span>
           ) : (
@@ -33,6 +35,7 @@ function Header() {
           )}
         </nav>
       </div>
+      {!inQuiz && <div className="border-t border-line py-1.5 text-center sm:hidden"><Link to="/meus-pedidos" className="text-xs font-semibold text-brand hover:underline">Meus pedidos</Link></div>}
     </header>
   );
 }
@@ -47,8 +50,10 @@ function Footer() {
         </div>
         <nav className="flex flex-wrap gap-x-5 gap-y-2" aria-label="Rodapé">
           <Link to="/planos" className="hover:text-ink">Planos</Link>
+          <Link to="/meus-pedidos" className="hover:text-ink">Meus pedidos</Link>
           <Link to="/privacidade" className="hover:text-ink">Privacidade</Link>
           <Link to="/termos" className="hover:text-ink">Termos</Link>
+          {!IS_DEMO && <SupportLink />}
           <Link to="/amostra" className="hover:text-ink">Plano de exemplo</Link>
           <ConsentReset />
           {IS_DEMO && <Link to="/admin-demo" className="hover:text-ink">Painel (demo)</Link>}

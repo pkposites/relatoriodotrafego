@@ -4,12 +4,14 @@ import { Link, useParams } from 'react-router-dom';
 import { Deepening } from '../components/Deepening';
 import { PlanView } from '../components/PlanView';
 import { Button, Card, LinkButton } from '../components/ui';
+import { SupportLink } from '../components/SupportLink';
 import { IS_FREE, SUPPORT_CONTACT } from '../config/env';
 import type { Answers, MetricsInput } from '../domain/types';
 import { track } from '../lib/analytics';
 import { api } from '../lib/api';
 import { buildAll, businessLabel, pdfMeta } from '../lib/planBuilder';
 import { getOrder, saveOrder, type LocalOrder } from '../lib/storage';
+import { canOpenPayment, canStartCheckout, safeCheckoutUrl } from '../lib/checkoutRecovery';
 import { buildPlanDocument } from '../pdf/planDocument';
 import { downloadPdf } from '../pdf/renderBrowser';
 
@@ -27,12 +29,14 @@ export default function Order() {
   const [serverMsg, setServerMsg] = useState<string>();
   const [outcome, setOutcome] = useState<'recusado' | 'reembolsado'>();
   const [downloadUrl, setDownloadUrl] = useState<string>();
+  const [serverChecked, setServerChecked] = useState(false);
+  const [refusals, setRefusals] = useState(-1);
   const update = (patch: Partial<LocalOrder>) =>
     setOrder((o) => {
       if (!o) return o;
       const n = { ...o, ...patch };
       saveOrder(n);
-      return n;
+      return getOrder(n.id) ?? n;
     });
 
   // Produção: o estado vem do servidor (único lugar que confirma pagamento).
@@ -46,10 +50,12 @@ export default function Order() {
         update({ status: s.status as LocalOrder['status'] });
         setServerMsg(s.message);
         setOutcome(s.outcome);
-        if (s.downloadUrl) setDownloadUrl(s.downloadUrl);
+        setServerChecked(true);
+        setRefusals(s.refusals);
+        setDownloadUrl(s.downloadUrl);
         if (!['concluido', 'falha'].includes(s.status)) window.setTimeout(poll, 5000);
       } catch {
-        if (!stop) window.setTimeout(poll, 10000);
+        if (!stop) { setServerChecked(false); window.setTimeout(poll, 10000); }
       }
     };
     poll();
@@ -75,9 +81,9 @@ export default function Order() {
         <h1 className="text-2xl font-bold">Pedido não encontrado neste navegador</h1>
         <p className="mt-2 text-ink-soft">
           O acesso ao pedido fica salvo no navegador e no aparelho em que ele foi feito. Abra por lá para acompanhar e baixar o plano.
-          {SUPPORT_CONTACT ? ` Suporte: ${SUPPORT_CONTACT}.` : ''}
+          {' '}Suporte: <SupportLink />.
         </p>
-        <LinkButton to="/" className="mt-6">Voltar ao início</LinkButton>
+        <LinkButton to="/meus-pedidos" className="mt-6">Ver meus pedidos</LinkButton>
       </div>
     );
   }
@@ -99,6 +105,36 @@ export default function Order() {
   };
 
   const isSpecialist = order.product === 'especialista';
+  const checkoutUrl = safeCheckoutUrl(order.checkoutUrl, order.id, order.accessToken);
+  const canPay = serverChecked && canOpenPayment(order.status, outcome, serverMsg);
+  const freshAttempt = canStartCheckout(order, refusals);
+  const refusal = outcome === 'recusado' && canPay && freshAttempt;
+  const paymentLink = order.environment !== 'demo' && canPay && freshAttempt && checkoutUrl
+    ? (
+      <div className="mt-4">
+        <a href={checkoutUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
+          className="inline-flex h-11 items-center justify-center rounded-xl bg-brand px-4 font-semibold text-white"
+          onClick={(event) => {
+            const stored = getOrder(order.id);
+            if (!stored || !canStartCheckout(stored, refusals)) {
+              event.preventDefault();
+              setOrder(stored ?? order);
+              return;
+            }
+            const attempt = { ...stored, checkoutOpenedAt: new Date().toISOString(), checkoutAttemptRevision: refusals };
+            if (!saveOrder(attempt)) {
+              event.preventDefault();
+              setServerMsg('Não foi possível guardar esta tentativa. Não pague por outro link; procure o suporte.');
+              return;
+            }
+            setOrder(attempt);
+          }}>
+          {refusal ? 'Tentar pagamento no mesmo pedido' : 'Abrir pagamento na Cakto'}
+        </a>
+        <p className="mt-3 text-sm text-ink-soft">O pagamento abrirá em outra aba. Use o mesmo e-mail informado no pedido. Volte a esta tela para continuar. Se já pagou, não pague novamente; aguarde a confirmação.</p>
+        {!isSpecialist && <p className="mt-2 text-sm font-semibold text-ink">Total à vista: R$ 68,89 (R$ 67,90 + R$ 0,99 de taxa). Parcelamento e encargos são informados no checkout.</p>}
+      </div>
+    ) : null;
 
   return (
     <div className="mx-auto max-w-4xl px-4 pt-8 sm:px-6 sm:pt-12">
@@ -116,28 +152,29 @@ export default function Order() {
         {order.status === 'gerando' && <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden />}
         {order.status === 'concluido' && <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden />}
         {(order.status === 'falha' || outcome === 'recusado') && <AlertTriangle className="h-4 w-4 text-bad" aria-hidden />}
-        {outcome === 'reembolsado' ? 'Pedido reembolsado' : outcome === 'recusado' && order.status === 'aguardando_pagamento' ? 'Pagamento não aprovado' : STATUS_TEXT[order.status]}
+        {outcome === 'reembolsado' ? 'Pedido reembolsado' : refusal ? 'Pagamento não aprovado' : STATUS_TEXT[order.status]}
       </p>
-      {serverMsg && !outcome && <p className="mt-1 text-sm text-ink-soft">{serverMsg}</p>}
+      {serverMsg && outcome !== 'reembolsado' && !(outcome === 'recusado' && !freshAttempt && canPay) && <p className="mt-1 text-sm text-ink-soft">{serverMsg}</p>}
+      <p className="mt-3 text-sm text-ink-soft">Você pode voltar pela seção <Link to="/meus-pedidos" className="font-semibold text-brand hover:underline">Meus pedidos</Link> neste navegador. Mantenha os dados do site salvos.{' '}Suporte: <SupportLink />.</p>
 
       <div className="mt-6 space-y-6">
-        {order.status === 'aguardando_pagamento' && outcome === 'recusado' && (
+        {order.status === 'aguardando_pagamento' && refusal && (
           <Card className="border-bad p-6">
             <p className="font-bold">O pagamento não foi aprovado e nada foi cobrado.</p>
             <p className="mt-1 text-ink-soft">Você pode tentar de novo, com outra forma de pagamento se preferir. Seu diagnóstico continua salvo.</p>
-            <LinkButton to={`/checkout?produto=${order.product}`} className="mt-4">
-              Tentar pagar de novo
-            </LinkButton>
+            {paymentLink ?? <p className="mt-3 text-sm text-ink-soft">Se não aparecer a opção de pagamento, procure o suporte com o número deste pedido. Não crie outro pedido para tentar pagar de novo.</p>}
           </Card>
         )}
 
-        {order.status === 'aguardando_pagamento' && outcome !== 'recusado' && (
+        {order.status === 'aguardando_pagamento' && !refusal && (
           <Card className="p-6">
             <p className="text-ink-soft">
               {order.environment === 'demo'
                 ? 'Na versão real, esta tela espera a confirmação enviada pela plataforma de pagamento.'
                 : 'Assim que a plataforma de pagamento confirmar, esta página atualiza sozinha. Isso costuma levar alguns instantes; pagamentos por boleto podem demorar mais.'}
             </p>
+            {paymentLink}
+            {order.environment !== 'demo' && !paymentLink && <p className="mt-3 text-sm text-ink-soft">{!serverChecked ? 'Verificando o pedido antes de liberar o pagamento...' : canPay && !freshAttempt ? 'O pagamento já foi aberto. Volte à aba da Cakto para continuar e aguarde a confirmação. Se a aba foi fechada, procure o suporte com seu número de pedido. Não faça outro pagamento enquanto este estiver pendente.' : 'Não foi possível disponibilizar o link seguro de pagamento. Procure o suporte com o número deste pedido. Não pague por outro link.'}</p>}
             {order.environment === 'demo' && (
               <Button
                 className="mt-4"
@@ -168,18 +205,18 @@ export default function Order() {
         {order.status === 'falha' && outcome === 'reembolsado' && (
           <Card className="p-6">
             <p className="font-bold">O valor deste pedido foi devolvido.</p>
-            <p className="mt-1 text-ink-soft">O reembolso foi registrado pela plataforma de pagamento, e o acesso ao plano e ao PDF foi encerrado. O prazo para o dinheiro aparecer depende da forma de pagamento.{SUPPORT_CONTACT ? ` Dúvidas: ${SUPPORT_CONTACT}.` : ''}</p>
+            <p className="mt-1 text-ink-soft">O reembolso foi registrado pela plataforma de pagamento, e o acesso ao plano e ao PDF foi encerrado. O prazo para o dinheiro aparecer depende da forma de pagamento.{' '}Dúvidas: <SupportLink />.</p>
           </Card>
         )}
 
         {order.status === 'falha' && outcome !== 'reembolsado' && (
           <Card className="border-bad p-6">
             <p className="font-bold">Não conseguimos gerar seu plano com a qualidade exigida.</p>
-            <p className="mt-1 text-ink-soft">Seu pedido continua registrado e será tratado pela equipe. Nenhuma cobrança adicional será feita.{SUPPORT_CONTACT ? ` Suporte: ${SUPPORT_CONTACT}.` : ''}</p>
+            <p className="mt-1 text-ink-soft">Seu pedido continua registrado e será tratado pela equipe. Nenhuma cobrança adicional será feita. Suporte: <SupportLink />.</p>
           </Card>
         )}
 
-        {order.status === 'concluido' && (built || downloadUrl) && (
+        {order.status === 'concluido' && outcome !== 'reembolsado' && (built || (serverChecked && downloadUrl)) && (
           <>
             <Card className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
               <div>

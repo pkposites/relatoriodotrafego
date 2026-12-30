@@ -15,7 +15,7 @@ export const api = {
   createOrder: (b: { product: 'plano' | 'especialista'; diagnosticId: string; answers: Answers; links: LinkEvidence[]; contact: { email: string }; turnstileToken?: string }) =>
     call<{ orderId: string; accessToken: string; checkoutUrl: string | null; status: string; access?: 'pago' | 'gratuito' }>('orders-create', { method: 'POST', body: JSON.stringify(b) }),
   status: (id: string, token: string) =>
-    call<{ status: string; message?: string; downloadUrl?: string; plan?: unknown; outcome?: 'recusado' | 'reembolsado' }>(`order-status?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`),
+    call<{ status: string; message?: string; downloadUrl?: string; plan?: unknown; outcome?: 'recusado' | 'reembolsado'; refusals: number }>(`order-status?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`),
   deepening: (id: string, token: string, deepening: Answers, metrics?: MetricsInput) =>
     call<{ status: string }>('order-deepening', { method: 'POST', body: JSON.stringify({ id, token, deepening, metrics }) }),
 };

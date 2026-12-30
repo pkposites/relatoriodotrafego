@@ -2,11 +2,13 @@ import { ArrowLeft, Check, FlaskConical, Lock } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Card, LinkButton } from '../components/ui';
+import { SupportLink } from '../components/SupportLink';
 import { IS_DEMO, IS_FREE, APP_ENV, TURNSTILE_SITE_KEY } from '../config/env';
 import { PRODUCTS } from '../data/plans';
 import { track } from '../lib/analytics';
 import { api } from '../lib/api';
-import { loadQuiz, newId, saveOrder } from '../lib/storage';
+import { loadOrders, loadQuiz, newId, saveOrder } from '../lib/storage';
+import { findRecoverablePaidOrder, safeCheckoutUrl } from '../lib/checkoutRecovery';
 
 const FREE_STEPS = [
   'Sem pagamento por tempo limitado: 1 plano por e-mail por dia.',
@@ -75,6 +77,9 @@ export default function Checkout() {
   const human = useTurnstile(needsHuman);
   const free = IS_FREE && product.id === 'plano';
   const steps = free ? FREE_STEPS : STEPS;
+  const recovering = !IS_DEMO && !free && quiz?.completedAt
+    ? findRecoverablePaidOrder(loadOrders(), APP_ENV, quiz.sessionId, product.id === 'especialista' ? 'especialista' : 'plano')
+    : undefined;
 
   if (!quiz?.completedAt) {
     return (
@@ -82,6 +87,17 @@ export default function Checkout() {
         <h1 className="text-2xl font-bold">Primeiro, o diagnóstico gratuito</h1>
         <p className="mt-2 text-ink-soft">O plano é montado a partir das suas respostas. Leva poucos minutos.</p>
         <LinkButton to="/diagnostico" size="lg" className="mt-6">Fazer o diagnóstico</LinkButton>
+      </div>
+    );
+  }
+
+  if (recovering) {
+    return (
+      <div className="mx-auto max-w-lg px-4 py-16 text-center sm:px-6">
+        <h1 className="text-2xl font-bold">Seu pedido já está salvo</h1>
+        <p className="mt-2 text-ink-soft">Volte ao mesmo pedido para conferir o pagamento ou baixar o plano. Não é necessário criar ou pagar outro pedido.</p>
+        <LinkButton to={'/pedido/' + encodeURIComponent(recovering.id)} className="mt-6">Acompanhar meu pedido</LinkButton>
+        <Link to="/meus-pedidos" className="mt-4 block text-sm font-semibold text-brand hover:underline">Ver todos os pedidos deste navegador</Link>
       </div>
     );
   }
@@ -96,16 +112,22 @@ export default function Checkout() {
       navigate(`/pedido/${id}`);
       return;
     }
-    if (!/^\S+@\S+\.\S+$/.test(email)) return setError('Informe um e-mail válido para receber o acesso ao plano.');
+    if (!/^\S+@\S+\.\S+$/.test(email)) return setError('Informe um e-mail válido para identificar seu pedido e oferecer suporte.');
     if (needsHuman && !human.token) return setError('Confirme que você não é um robô (caixa acima do botão).');
     setBusy(true);
     try {
       const productId = product.id === 'especialista' ? 'especialista' : 'plano';
       const r = await api.createOrder({ product: productId, diagnosticId: quiz.sessionId, answers: quiz.answers, links, contact: { email }, turnstileToken: human.token });
       const status = r.status === 'aguardando_informacoes' ? 'aguardando_informacoes' : 'aguardando_pagamento';
-      saveOrder({ id: r.orderId, accessToken: r.accessToken, product: productId, environment: APP_ENV, diagnosticId: quiz.sessionId, answers: quiz.answers, links, status, createdAt: new Date().toISOString() });
-      if (r.checkoutUrl) window.location.href = r.checkoutUrl;
-      else navigate(`/pedido/${r.orderId}`);
+      const checkoutUrl = safeCheckoutUrl(r.checkoutUrl, r.orderId, r.accessToken);
+      const saved = saveOrder({ id: r.orderId, accessToken: r.accessToken, access: r.access, checkoutUrl, product: productId, environment: APP_ENV, diagnosticId: quiz.sessionId, answers: quiz.answers, links, status, createdAt: new Date().toISOString() });
+      if (!saved) {
+        setBusy(false);
+        setError('Não foi possível guardar o acesso ao pedido neste navegador. Nenhum pagamento foi iniciado. Ative o armazenamento local e tente novamente.');
+        return;
+      }
+      // Stay on the order; payment is a deliberate new-tab link from that page.
+      navigate('/pedido/' + encodeURIComponent(r.orderId));
     } catch (e) {
       const msg = e instanceof Error ? e.message : 'erro';
       setError(free ? msg : `Não foi possível iniciar o pagamento agora (${msg}). Nada foi cobrado. Tente novamente em instantes.`);
@@ -151,12 +173,17 @@ export default function Checkout() {
           </ul>
           {!IS_DEMO && (
             <div className="mt-4">
-              <label htmlFor="email" className="label">E-mail para acesso ao plano</label>
+              <label htmlFor="email" className="label">E-mail do pedido</label>
               <input id="email" type="email" autoComplete="email" className="input" value={email} onChange={(e) => setEmail(e.target.value)} />
-              <p className="mt-1 text-xs text-ink-mute">Usado só para entrega e suporte. Não é enviado à IA.</p>
+              <p className="mt-1 text-xs text-ink-mute">Usado para identificar o pedido e oferecer suporte. Não é enviado à IA. O acesso ficará salvo neste navegador.</p>
             </div>
           )}
           {needsHuman && <div ref={human.ref} className="mt-4 min-h-[65px]" />}
+          {!IS_DEMO && <div className="mt-5 rounded-xl border border-line p-3 text-sm text-ink-soft">
+            <p>Fornecedor: QVN Ads — CNPJ 31.535.502/0001-40.</p>
+            <p className="mt-1">Antes de continuar, leia os <Link to="/termos" target="_blank" rel="noopener" className="font-semibold text-brand hover:underline">Termos de uso</Link> e o <Link to="/privacidade" target="_blank" rel="noopener" className="font-semibold text-brand hover:underline">Aviso de privacidade</Link>.</p>
+            <p className="mt-1">Dúvidas ou reembolso: <SupportLink />.</p>
+          </div>}
           <div className="mt-6 flex-1" />
           {error && <p role="alert" className="mb-3 text-sm text-bad-700">{error}</p>}
           <Button size="lg" className="h-auto w-full py-3" onClick={start} disabled={busy}>

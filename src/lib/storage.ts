@@ -20,6 +20,10 @@ export interface QuizState {
 export interface LocalOrder {
   id: string;
   accessToken?: string;
+  access?: 'pago' | 'gratuito';
+  checkoutUrl?: string;
+  checkoutOpenedAt?: string;
+  checkoutAttemptRevision?: number;
   product: 'plano' | 'especialista';
   environment: 'demo' | 'test' | 'production';
   diagnosticId: string;
@@ -65,11 +69,25 @@ export const loadQuiz = (): QuizState | undefined => {
 export const saveQuiz = (q: QuizState) => write(QUIZ_KEY, q);
 export const clearQuiz = () => remove(QUIZ_KEY);
 
-export const loadOrders = (): LocalOrder[] => read<LocalOrder[]>(ORDERS_KEY) ?? [];
+export const loadOrders = (): LocalOrder[] => {
+  const stored = read<LocalOrder[]>(ORDERS_KEY);
+  return Array.isArray(stored) ? stored : [];
+};
 export const getOrder = (id: string) => loadOrders().find((o) => o.id === id);
 export function saveOrder(o: LocalOrder) {
+  const old = getOrder(o.id);
   const list = loadOrders().filter((x) => x.id !== o.id);
-  write(ORDERS_KEY, [o, ...list].slice(0, 20));
+  // A stale tab polling status must not erase a checkout attempt already opened
+  // in another tab. Retain the most recent refusal revision across status writes.
+  const keepAttempt = old?.checkoutOpenedAt && (old.checkoutAttemptRevision ?? 0) >= (o.checkoutAttemptRevision ?? -1);
+  const nextOrder = keepAttempt ? { ...o, checkoutOpenedAt: old.checkoutOpenedAt, checkoutAttemptRevision: old.checkoutAttemptRevision ?? 0 } : o;
+  const next = [nextOrder, ...list];
+  // Never silently drop a paid order's private access token when new orders arrive.
+  const protectedOrders = next.filter((x) => x.environment !== 'demo' && !!x.accessToken && x.access !== 'gratuito');
+  const otherOrders = next.filter((x) => !protectedOrders.includes(x)).slice(0, 20);
+  write(ORDERS_KEY, [...protectedOrders, ...otherOrders]);
+  const persisted = getOrder(o.id);
+  return !!persisted && persisted.accessToken === o.accessToken && persisted.checkoutUrl === o.checkoutUrl && persisted.checkoutAttemptRevision === nextOrder.checkoutAttemptRevision;
 }
 
 export interface ConsultingRequest {
