@@ -6,7 +6,7 @@ Estado em 01/11/2026: OpenAI testada de verdade (seção 2.3); pagamento real ai
 
 | Item | Por quê |
 |---|---|
-| Pagamento pela **Cakto** | Checkout do Plano: `https://pay.cakto.com.br/4jcq93j_1257574` (R$ 67,90 + taxa de serviço de R$ 0,99 do comprador, a decidir). Webhook recebido pelo gateway `workers/gateway` (Cloudflare Worker), que confere `X-Cakto-Signature` conforme docs.cakto.com.br e repassa ao site. Falta publicar o Worker e configurar as variáveis da seção 2.2. |
+| Pagamento pela **Cakto** | Checkout do Plano: `https://pay.cakto.com.br/4jcq93j_1257574` (R$ 67,90 + taxa de serviço de R$ 0,99 do comprador, a decidir). Webhook recebido direto pela função `payment-webhook` da Netlify, que confere `X-Cakto-Signature` (HMAC de timestamp e corpo cru) conforme docs.cakto.com.br. Falta configurar as variáveis e o webhook da seção 2.2. |
 | Credenciais e webhook do **Mercado Pago** (em espera) | Adaptador implementado (`netlify/functions/_lib/mercadopago.ts`), testado só com respostas simuladas. Falta configurar a aplicação no painel e as variáveis abaixo. Ver seção 2.1. |
 | Afirmação “mais de 45 contas ativas” | Fica em `src/content/pending.ts` com `confirmed: false` e não aparece no site. |
 | Foto de Robson e credenciais verificáveis | Mesma pendência; a seção mostra espaço reservado. |
@@ -38,12 +38,17 @@ Estado em 01/11/2026: OpenAI testada de verdade (seção 2.3); pagamento real ai
 
 Site (build): `VITE_APP_MODE=production`, `VITE_SUPPORT_CONTACT`, `VITE_SPECIALIST_DEADLINE`.
 
-### 2.2 Cakto + Meta (gateway em `workers/gateway`)
+### 2.2 Cakto + Meta (tudo na Netlify, sem Worker)
 
-Netlify (servidor): `PAYMENT_PROVIDER` vazio (genérico), `CHECKOUT_URL_PLANO=https://pay.cakto.com.br/4jcq93j_1257574`, `PAYMENT_REF_PARAM=callback`, `PAYMENT_WEBHOOK_SECRET` = mesmo valor de `SITE_WEBHOOK_SECRET` no Worker.
-Netlify (site): `VITE_CAPI_URL` = URL do Worker (ex.: `https://rdt-gateway.<conta>.workers.dev`).
-Worker: configuração em `wrangler.toml` (raiz); ver `workers/gateway/README.md` (`CAKTO_WEBHOOK_SECRET`, `SITE_WEBHOOK_SECRET`, `META_CAPI_TOKEN` como segredos).
-Cakto: webhook para `<Worker>/cakto/webhook` com `purchase_approved`, `purchase_refused`, `refund` e `chargeback`; pixel `2018578222100683` + token da API de Conversões no produto (InitiateCheckout e Purchase saem de lá). Opcional: pedir à Cakto o redirect pós-pagamento para `https://diagnostico.relatoriorda.com.br/pedido/{{callback}}`.
+Netlify (servidor): `PAYMENT_PROVIDER=cakto`, `CHECKOUT_URL_PLANO=https://pay.cakto.com.br/4jcq93j_1257574`, `PAYMENT_REF_PARAM=callback` (padrão com cakto), `CAKTO_WEBHOOK_SECRET` (o segredo do webhook na Cakto), `CAKTO_PRODUCT_ID` (`data.product.id` deste produto), `CAKTO_ALLOWED_OFFERS` (`data.offer.id` da oferta de R$ 67,90), `META_PIXEL_ID=2018578222100683`, `META_CAPI_TOKEN` (segredo), `META_CAPI_PURCHASE=false` enquanto a Cakto for a emissora do Purchase.
+Fechado por padrão: sem `CAKTO_PRODUCT_ID` e `CAKTO_ALLOWED_OFFERS`, nenhum aviso libera pedido; com `PAYWALL=on`, o servidor nem sobe sem eles.
+Regras do aviso: evento com o status certo (`paid`, `refused`, `refunded`, `chargedback`/`MED`), produto e oferta oficiais, oferta principal, `currency` BRL explícita, callback `rdt_...`; na aprovação, `baseAmount` e `offer.price` iguais a R$ 67,90, `discount` zero e `amount` não menor que o preço (a taxa do comprador fica acima e não conta). O pedido fica preso ao `data.id` que o liberou: só essa transação reembolsa ou estorna.
+Netlify (site): `VITE_CAPI=on` para PageView e demais eventos irem também pela função `capi-event` (limite por conexão por dia; Lead e Purchase recusados ali).
+Lead: só pela função `diagnostic-complete`, que confere o diagnóstico completo (sem guardar as respostas), registra a sessão uma vez, manda o Lead à Meta com consentimento e devolve o id `lead_<sessão>` para o pixel usar o mesmo. Limites: 10 registros por conexão por dia, 1000 no total.
+Cakto: webhook para `https://diagnostico.relatoriorda.com.br/.netlify/functions/payment-webhook` com `purchase_approved`, `purchase_refused`, `refund` e `chargeback`. Pixel `2018578222100683` + token no produto continuam emitindo InitiateCheckout e Purchase até a troca de emissor.
+Troca de emissor (só depois de validar): tirar pixel e token deste produto na Cakto e então `META_CAPI_PURCHASE=true`. Nunca os dois.
+Correspondência automática do conjunto de dados: NÃO mexer. O conjunto é compartilhado com outras páginas; desligar mudaria a medição delas. No RDT, a proteção é própria: pixel com `autoConfig` desligado, nada sai sem consentimento e o servidor não manda nome, e-mail ou telefone.
+Fila: avisos válidos ficam em `<modo>/cakto-inbox/` no Netlify Blobs; `payment-reconcile` reaplica a cada 5 min; `payment-health` (Bearer `INTERNAL_TASK_SECRET`) mostra só contagens. Alertas nos logs: `[pagamento-pendente]`, `[pagamento-desistiu]`, `[purchase-pendente]`, `[entrega-perdida]`, `[fila-cakto]`.
 
 ### 2.1 Mercado Pago (Checkout Pro, em espera)
 

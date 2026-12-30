@@ -1,3 +1,4 @@
+import { receiveCakto } from './_lib/caktoInbox';
 import { guard, handleError, json } from './_lib/http';
 import { fetchPaymentEvent, verifyMercadoPago } from './_lib/mercadopago';
 import { handlePayment } from './_lib/orders';
@@ -12,6 +13,11 @@ export default async (req: Request) => {
   const raw = await req.text();
   try {
     const d = await runtimeDeps();
+    if (d.cfg.payment.provider === 'cakto') {
+      // Direto da Cakto: assinatura com timestamp e corpo cru, fila no Blobs, Purchase só se ligado.
+      const r = await receiveCakto(d, raw, req.headers, fetch);
+      return json(r.status, r.body);
+    }
     if (d.cfg.payment.provider === 'mercadopago') {
       const mp = mpConfig(d.cfg);
       const paymentId = verifyMercadoPago(new URL(req.url), req.headers, raw, mp);

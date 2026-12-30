@@ -90,7 +90,26 @@ describe('pedido e pagamento', () => {
     const o = (await getOrder(d, r.order.id))!;
     expect(o.status).toBe('aguardando_pagamento');
     expect(o.message).toMatch(/não foi aprovado/);
+    expect(statusView(d, o).outcome).toBe('recusado');
     await expect(submitDeepening(d, r.order.id, r.accessToken, {})).rejects.toThrow(/Aguardando confirmação/);
+    // Nova tentativa aprovada: some o aviso de recusa.
+    await handlePayment(d, paidEvent(r.order.id, 'ev-r2'));
+    const pago = (await getOrder(d, r.order.id))!;
+    expect(pago.status).toBe('aguardando_informacoes');
+    expect(statusView(d, pago).outcome).toBeUndefined();
+    expect(pago.message).toBeUndefined();
+  });
+  it('reembolso encerra o pedido e a tela sabe que foi reembolso, não falha de geração', async () => {
+    const d = deps();
+    const r = await createOrder(d, { product: 'plano', diagnosticId: 'dx', answers, links: [], email: 'a@b.co' });
+    await handlePayment(d, paidEvent(r.order.id, 'ev-p'));
+    await handlePayment(d, { eventId: 'ev-rb', type: 'reembolsado', orderRef: r.order.id, amountCents: 6790 });
+    const o = (await getOrder(d, r.order.id))!;
+    expect(o.status).toBe('falha');
+    expect(statusView(d, o)).toMatchObject({ status: 'falha', outcome: 'reembolsado' });
+    // Recusa atrasada depois de pago não muda nada.
+    await handlePayment(d, { eventId: 'ev-late', type: 'recusado', orderRef: r.order.id, amountCents: 6790 });
+    expect((await getOrder(d, r.order.id))!.outcome).toBe('reembolsado');
   });
   it('valor divergente não libera e pede verificação', async () => {
     const d = deps();

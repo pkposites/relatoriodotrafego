@@ -10,10 +10,12 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 
 export const api = {
+  registerDiagnostic: (b: { sessionId: string; answers?: Answers; consent: 'granted' | 'denied' | null; fbp?: string; fbc?: string }) =>
+    call<{ registered: boolean; first: boolean; leadEventId: string; pixel: boolean }>('diagnostic-complete', { method: 'POST', body: JSON.stringify(b) }),
   createOrder: (b: { product: 'plano' | 'especialista'; diagnosticId: string; answers: Answers; links: LinkEvidence[]; contact: { email: string }; turnstileToken?: string }) =>
     call<{ orderId: string; accessToken: string; checkoutUrl: string | null; status: string; access?: 'pago' | 'gratuito' }>('orders-create', { method: 'POST', body: JSON.stringify(b) }),
   status: (id: string, token: string) =>
-    call<{ status: string; message?: string; downloadUrl?: string; plan?: unknown }>(`order-status?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`),
+    call<{ status: string; message?: string; downloadUrl?: string; plan?: unknown; outcome?: 'recusado' | 'reembolsado' }>(`order-status?id=${encodeURIComponent(id)}&token=${encodeURIComponent(token)}`),
   deepening: (id: string, token: string, deepening: Answers, metrics?: MetricsInput) =>
     call<{ status: string }>('order-deepening', { method: 'POST', body: JSON.stringify({ id, token, deepening, metrics }) }),
 };

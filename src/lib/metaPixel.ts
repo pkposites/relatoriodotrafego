@@ -1,4 +1,4 @@
-import { APP_ENV } from '../config/env';
+import { API_BASE, APP_ENV } from '../config/env';
 
 /**
  * Pixel da Meta, carregado SÓ depois do consentimento do visitante (LGPD).
@@ -8,8 +8,8 @@ import { APP_ENV } from '../config/env';
  *   de pagamento, que tem o próprio pixel. Evita compra contada em dobro.
  */
 export const PIXEL_ID = ((import.meta.env?.VITE_META_PIXEL_ID as string | undefined) ?? '').trim();
-/** Gateway (Cloudflare Worker) que repassa os eventos à API de Conversões. Vazio = só o pixel. */
-const CAPI_URL = ((import.meta.env?.VITE_CAPI_URL as string | undefined) ?? '').trim().replace(/\/$/, '');
+/** API de Conversões pela função capi-event da própria Netlify. VITE_CAPI=on liga; desligado = só o pixel. */
+const CAPI_ON = ((import.meta.env?.VITE_CAPI as string | undefined) ?? '').trim() === 'on';
 const CONSENT_KEY = 'rdt:consent:v1';
 export type Consent = 'granted' | 'denied' | null;
 
@@ -81,6 +81,14 @@ export function loadPixel() {
 
 const STANDARD = new Set(['PageView', 'ViewContent', 'Lead', 'AddToCart', 'Contact']);
 
+export function metaCookies() {
+  try {
+    return { fbp: cookie('_fbp'), fbc: cookie('_fbc') };
+  } catch {
+    return {};
+  }
+}
+
 function cookie(name: string) {
   const m = document.cookie.match(new RegExp(`(?:^|; )${name}=([^;]*)`));
   return m ? decodeURIComponent(m[1]) : undefined;
@@ -97,13 +105,17 @@ function newEventId() {
 /**
  * Envia um evento ao pixel e, se configurado, à API de Conversões pelo gateway,
  * com o mesmo event_id (a Meta deduplica). Parâmetros só da lista permitida.
+ * eventId fixo (ex.: lead_<sessão>) faz a Meta contar o mesmo evento uma vez só, mesmo reenviado.
+ * Devolve true se o evento saiu.
  */
-export function pixelEvent(name: string, params: { value?: number; currency?: 'BRL'; content_name?: string } = {}) {
-  if (!loaded || !window.fbq) return;
+export function pixelEvent(name: string, params: { value?: number; currency?: 'BRL'; content_name?: string } = {}, eventId?: string, opts: { serverSent?: boolean } = {}): boolean {
+  // Revogado depois de carregar: não manda nada, nem ao pixel nem à API de Conversões.
+  if (!loaded || !window.fbq || getConsent() !== 'granted') return false;
   const custom = Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined));
-  const eventID = newEventId();
+  const eventID = eventId ?? newEventId();
   window.fbq(STANDARD.has(name) ? 'track' : 'trackCustom', name, { ...custom, environment: APP_ENV }, { eventID });
-  if (!CAPI_URL) return;
+  // serverSent: o servidor já mandou este evento à API de Conversões (ex.: Lead), com o mesmo id.
+  if (!CAPI_ON || opts.serverSent) return true;
   const body = JSON.stringify({
     event_name: name,
     event_id: eventID,
@@ -112,7 +124,8 @@ export function pixelEvent(name: string, params: { value?: number; currency?: 'B
     fbp: cookie('_fbp'),
     fbc: cookie('_fbc'),
   });
-  fetch(`${CAPI_URL}/capi/event`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, keepalive: true }).catch(() => {
+  fetch(`${API_BASE}/capi-event`, { method: 'POST', headers: { 'content-type': 'application/json' }, body, keepalive: true }).catch(() => {
     /* a API de Conversões é complementar ao pixel */
   });
+  return true;
 }

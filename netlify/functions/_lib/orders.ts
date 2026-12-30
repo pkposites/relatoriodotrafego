@@ -35,6 +35,12 @@ export interface Order {
   history: { at: string; status: OrderStatus; note?: string }[];
   /** "gratuito" = liberado sem pagamento (PAYWALL=off), dentro dos limites diários. */
   access?: 'pago' | 'gratuito';
+  /** Último desfecho de pagamento que a tela precisa explicar (recusa ou reembolso). */
+  outcome?: 'recusado' | 'reembolsado';
+  /** Transação do provedor que liberou o pedido. Só ela pode reembolsar ou estornar o pedido. */
+  payment?: { txId: string; at: string; amountCents: number };
+  /** Transações reembolsadas antes de qualquer liberação (aviso fora de ordem): nunca liberam depois. */
+  refundedTx?: string[];
 }
 
 export interface Deps {
@@ -207,37 +213,69 @@ export async function createOrder(d: Deps, input: { product: Product; diagnostic
 
 /* ------------------------------ pagamento ------------------------------ */
 
-export async function handlePayment(d: Deps, ev: PaymentEvent): Promise<{ result: 'duplicado' | 'ignorado' | 'atualizado' | 'sem_mudanca'; order?: Order }> {
-  // Idempotência: cada evento é processado uma única vez.
-  const first = await d.kv.setJSON(k.event(d, ev.eventId), { at: now(d).toISOString(), type: ev.type, orderRef: ev.orderRef }, { onlyIfNew: true });
-  if (!first) return { result: 'duplicado' };
+export async function handlePayment(d: Deps, ev: PaymentEvent): Promise<{ result: 'duplicado' | 'ignorado' | 'atualizado' | 'sem_mudanca'; order?: Order; released?: boolean }> {
+  // Idempotência: cada evento é aplicado uma única vez. A marca só é gravada depois de aplicar,
+  // para que uma falha no meio (ex.: armazenamento fora) possa ser reprocessada pela fila.
+  if (await d.kv.getJSON(k.event(d, ev.eventId))) return { result: 'duplicado' };
+  const mark = () => d.kv.setJSON(k.event(d, ev.eventId), { at: now(d).toISOString(), type: ev.type, orderRef: ev.orderRef }, { onlyIfNew: true });
   const existing = await getOrder(d, ev.orderRef);
-  if (!existing) return { result: 'ignorado' };
+  if (!existing) {
+    await mark();
+    return { result: 'ignorado' };
+  }
   const t = now(d);
+  let released = false;
   const updated = await updateOrder(d, ev.orderRef, (o) => {
+    released = false;
     if (o.paymentEventIds.includes(ev.eventId)) return null;
     o.paymentEventIds.push(ev.eventId);
     if (ev.type === 'pago') {
-      if (ev.amountCents !== null && ev.amountCents !== o.expectedCents) {
-        o.history.push({ at: t.toISOString(), status: o.status, note: `Valor divergente: recebido ${ev.amountCents}, esperado ${o.expectedCents}. Verificação manual.` });
+      // Sem valor no aviso não há como conferir: trata como divergente (não libera, pede verificação).
+      if (ev.amountCents === null || ev.amountCents !== o.expectedCents) {
+        o.history.push({ at: t.toISOString(), status: o.status, note: `Valor divergente: recebido ${ev.amountCents ?? 'sem valor'}, esperado ${o.expectedCents}. Verificação manual.` });
         o.message = 'Pagamento recebido com valor diferente do esperado. O suporte vai verificar.';
         return o;
       }
-      if (o.status === 'aguardando_pagamento') return setStatus(o, 'aguardando_informacoes', t, 'Pagamento confirmado pelo provedor.');
-      return o;
+      if (ev.txId && o.refundedTx?.includes(ev.txId)) {
+        o.history.push({ at: t.toISOString(), status: o.status, note: `Aprovação da transação ${ev.txId}, já reembolsada antes: não libera.` });
+        return o;
+      }
+      if (o.status === 'aguardando_pagamento' && !o.payment) {
+        delete o.outcome;
+        delete o.message;
+        if (ev.txId) o.payment = { txId: ev.txId, at: t.toISOString(), amountCents: ev.amountCents };
+        released = true;
+        return setStatus(o, 'aguardando_informacoes', t, 'Pagamento confirmado pelo provedor.');
+      }
+      if (ev.txId && o.payment && o.payment.txId !== ev.txId) {
+        o.history.push({ at: t.toISOString(), status: o.status, note: `Outra transação aprovada (${ev.txId}) para pedido já pago por ${o.payment.txId}. Verificar reembolso manual.` });
+        return o;
+      }
+      return null;
     }
     if (ev.type === 'recusado') {
-      o.message = 'O pagamento não foi aprovado. Você pode tentar novamente pelo mesmo link.';
+      if (o.status !== 'aguardando_pagamento' || o.payment) return null;
+      o.outcome = 'recusado';
+      o.message = 'O pagamento não foi aprovado e nada foi cobrado. Você pode tentar de novo.';
       o.history.push({ at: t.toISOString(), status: o.status, note: 'Pagamento recusado.' });
       return o;
     }
     if (ev.type === 'reembolsado') {
+      if (ev.txId && (!o.payment || o.payment.txId !== ev.txId)) {
+        // Só a compra que liberou o pedido pode encerrá-lo. Reembolso de outra transação fica registrado.
+        if (!o.payment) o.refundedTx = [...(o.refundedTx ?? []), ev.txId].slice(-20);
+        o.history.push({ at: t.toISOString(), status: o.status, note: `Reembolso da transação ${ev.txId}, que não liberou este pedido: pedido mantido.` });
+        return o;
+      }
+      if (o.status === 'falha' && o.outcome === 'reembolsado') return null;
+      o.outcome = 'reembolsado';
       o.message = 'Pedido reembolsado.';
       return setStatus(o, 'falha', t, 'Reembolso registrado.');
     }
     return o;
   });
-  return updated ? { result: 'atualizado', order: updated } : { result: 'sem_mudanca' };
+  await mark();
+  return updated ? { result: 'atualizado', order: updated, released } : { result: 'sem_mudanca' };
 }
 
 /* ------------------------------ aprofundamento ------------------------------ */
@@ -365,7 +403,7 @@ export function verifyDownload(secret: string, id: string, exp: number, sig: str
 }
 
 export function statusView(d: Deps, o: Order) {
-  const view: { status: OrderStatus; message?: string; downloadUrl?: string } = { status: o.status, message: o.message };
+  const view: { status: OrderStatus; message?: string; downloadUrl?: string; outcome?: Order['outcome'] } = { status: o.status, message: o.message, outcome: o.outcome };
   if (o.status === 'concluido' && o.pdfKey) {
     const exp = Math.floor(now(d).getTime() / 1000) + 24 * 3600;
     view.downloadUrl = `/.netlify/functions/download?id=${encodeURIComponent(o.id)}&exp=${exp}&sig=${signDownload(d.cfg.downloadSecret, o.id, exp)}`;

@@ -1,5 +1,8 @@
-import { API_BASE, APP_ENV } from '../config/env';
-import { pixelEvent } from './metaPixel';
+import { API_BASE, APP_ENV, IS_DEMO } from '../config/env';
+import type { Answers } from '../domain/types';
+import { api } from './api';
+import { loadQuiz } from './storage';
+import { getConsent, metaCookies, onConsentChange, pixelEvent } from './metaPixel';
 
 /**
  * Instrumentação sem dados sensíveis: só nomes de eventos e propriedades da
@@ -35,7 +38,6 @@ function mirrorToPixel(name: EventName, props: Props) {
   const plan = String(props.plan ?? '');
   const product = PRICE[plan] ? { value: PRICE[plan], currency: 'BRL' as const, content_name: PRODUCT_NAME[plan] } : {};
   if (name === 'diagnostico_inicio') pixelEvent('DiagnosticoIniciado');
-  else if (name === 'diagnostico_concluido') pixelEvent('Lead', { content_name: 'Diagnóstico gratuito' });
   else if (name === 'resultado_visto') pixelEvent('ViewContent', { content_name: 'Resultado gratuito' });
   else if (name === 'oferta_clique' && PRICE[plan]) pixelEvent('AddToCart', product);
   else if (name === 'oferta_clique' && plan === 'consultoria') pixelEvent('Contact', { content_name: 'Consultoria' });
@@ -64,6 +66,78 @@ export function track(name: EventName, props: Props = {}) {
     /* armazenamento indisponível */
   }
 }
+
+/* ------------------------------ Lead: diagnóstico concluído ------------------------------ */
+
+/**
+ * O Lead nasce no servidor (função diagnostic-complete), nunca só no navegador:
+ * o servidor confere o diagnóstico completo, registra a sessão uma vez e, com consentimento,
+ * manda o Lead à API de Conversões e devolve o id para o pixel usar o mesmo (uma vez).
+ * Se o registro falhar, a experiência segue normal e nenhum Lead sai.
+ */
+const REG_KEY = 'rdt:diagnosticos:v2';
+type RegState = Record<string, { reg?: boolean; lead?: boolean }>;
+
+function readState(): RegState {
+  try {
+    return JSON.parse(localStorage.getItem(REG_KEY) ?? '{}') as RegState;
+  } catch {
+    return {};
+  }
+}
+function writeState(s: RegState) {
+  try {
+    const keys = Object.keys(s).slice(-50);
+    localStorage.setItem(REG_KEY, JSON.stringify(Object.fromEntries(keys.map((k) => [k, s[k]]))));
+  } catch {
+    /* armazenamento indisponível */
+  }
+}
+
+/** Sincroniza o registro e, se houver consentimento, o Lead. Nunca lança erro. */
+const inflight = new Set<string>();
+
+export async function syncDiagnosis(sessionId: string, answers?: Answers): Promise<void> {
+  if (IS_DEMO || inflight.has(sessionId)) return;
+  inflight.add(sessionId);
+  try {
+    await syncOnce(sessionId, answers);
+  } finally {
+    inflight.delete(sessionId);
+  }
+}
+
+async function syncOnce(sessionId: string, answers?: Answers): Promise<void> {
+  const state = readState();
+  const st = state[sessionId] ?? {};
+  const consent = getConsent();
+  if (st.lead || (st.reg && consent !== 'granted')) return;
+  try {
+    const r = await api.registerDiagnostic({ sessionId, answers: st.reg ? undefined : answers, consent, ...metaCookies() });
+    st.reg = true;
+    if (r.pixel) pixelEvent('Lead', { content_name: 'Diagnóstico gratuito' }, r.leadEventId, { serverSent: true });
+    if (consent === 'granted') st.lead = true;
+    writeState({ ...readState(), [sessionId]: st });
+  } catch {
+    /* tracking não bloqueia o diagnóstico */
+  }
+}
+
+/** Primeira conclusão desta sessão neste navegador: métrica interna e registro no servidor. */
+export function diagnosisCompleted(sessionId: string, durationS: number, answers: Answers): boolean {
+  const state = readState();
+  if (state[sessionId]) return false;
+  writeState({ ...state, [sessionId]: {} });
+  track('diagnostico_concluido', { duration_s: durationS });
+  void syncDiagnosis(sessionId, answers);
+  return true;
+}
+
+onConsentChange((c) => {
+  if (c !== 'granted') return;
+  const q = loadQuiz();
+  if (q?.completedAt) void syncDiagnosis(q.sessionId, q.answers);
+});
 
 export function localEvents(): { name: EventName; props: Props; env: string; at: string }[] {
   try {

@@ -7,7 +7,7 @@ export interface ServerConfig {
   publicBaseUrl: string;
   openai: { apiKey: string; model: string; maxOutputTokens: number; timeoutMs: number; maxAttempts: number };
   payment: {
-    provider: 'hmac_generico' | 'mercadopago';
+    provider: 'hmac_generico' | 'mercadopago' | 'cakto';
     webhookSecret: string;
     signatureHeader: string;
     refParam: string;
@@ -15,6 +15,19 @@ export interface ServerConfig {
     expectedCents: { plano: number; especialista: number };
     /** Só com provider "mercadopago". Token de acesso da aplicação (servidor). */
     mpAccessToken: string;
+    /** Só com provider "cakto": data.product.id deste produto. Vazio = nenhum aviso é aceito. */
+    caktoProductId: string;
+    /** Só com provider "cakto": data.offer.id aceitos (id curto da oferta). Vazio = nenhum aviso é aceito. */
+    caktoAllowedOffers: string[];
+  };
+  /** API de Conversões da Meta (servidor). Sem token, nada é enviado. */
+  meta: {
+    pixelId: string;
+    token: string;
+    apiVersion: string;
+    testEventCode: string;
+    /** true: o servidor envia o Purchase. Deixe false enquanto a Cakto for a emissora (nunca os dois). */
+    purchase: boolean;
   };
   /**
    * Cobrança ligada? PAYWALL=off libera o Plano sem pagamento (com limites diários).
@@ -45,6 +58,8 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
     return req(k);
   };
   const mp = env.PAYMENT_PROVIDER === 'mercadopago';
+  const cakto = env.PAYMENT_PROVIDER === 'cakto';
+  const secretName = mp ? 'MP_WEBHOOK_SECRET' : cakto ? 'CAKTO_WEBHOOK_SECRET' : 'PAYMENT_WEBHOOK_SECRET';
   const paywall = env.PAYWALL !== 'off';
   const int = (v: string | undefined, def: number, max: number) => Math.max(0, Math.min(max, Number.isFinite(Number(v)) && v !== undefined && v !== '' ? Math.floor(Number(v)) : def));
   const cfg: ServerConfig = {
@@ -58,14 +73,23 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       maxAttempts: Math.min(3, Number(env.OPENAI_MAX_ATTEMPTS ?? 2)),
     },
     payment: {
-      provider: mp ? 'mercadopago' : 'hmac_generico',
-      webhookSecret: mode === 'demo' || !paywall ? req(mp ? 'MP_WEBHOOK_SECRET' : 'PAYMENT_WEBHOOK_SECRET') : need(mp ? 'MP_WEBHOOK_SECRET' : 'PAYMENT_WEBHOOK_SECRET'),
+      provider: mp ? 'mercadopago' : cakto ? 'cakto' : 'hmac_generico',
+      webhookSecret: mode === 'demo' || !paywall ? req(secretName) : need(secretName),
       signatureHeader: (env.PAYMENT_SIGNATURE_HEADER ?? 'x-signature').toLowerCase(),
-      refParam: env.PAYMENT_REF_PARAM ?? 'ref',
+      refParam: env.PAYMENT_REF_PARAM ?? (cakto ? 'callback' : 'ref'),
       // Com Mercado Pago o link é criado por pedido; não há link fixo.
       checkoutUrls: { plano: mode === 'demo' || mp || !paywall ? req('CHECKOUT_URL_PLANO') : need('CHECKOUT_URL_PLANO'), especialista: req('CHECKOUT_URL_ESPECIALISTA') },
       expectedCents: { plano: Number(env.PRICE_CENTS_PLANO ?? 6790), especialista: Number(env.PRICE_CENTS_ESPECIALISTA ?? 19700) },
       mpAccessToken: mode === 'demo' || !mp || !paywall ? req('MP_ACCESS_TOKEN') : need('MP_ACCESS_TOKEN'),
+      caktoProductId: cakto && paywall && mode !== 'demo' ? need('CAKTO_PRODUCT_ID') : req('CAKTO_PRODUCT_ID'),
+      caktoAllowedOffers: (cakto && paywall && mode !== 'demo' ? need('CAKTO_ALLOWED_OFFERS') : req('CAKTO_ALLOWED_OFFERS')).split(',').map((s) => s.trim()).filter(Boolean),
+    },
+    meta: {
+      pixelId: req('META_PIXEL_ID'),
+      token: req('META_CAPI_TOKEN'),
+      apiVersion: env.META_API_VERSION || 'v24.0',
+      testEventCode: req('META_TEST_EVENT_CODE'),
+      purchase: env.META_CAPI_PURCHASE === 'true',
     },
     paywall,
     // Limites do acesso gratuito: travam o custo máximo da IA por dia.

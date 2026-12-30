@@ -13,6 +13,8 @@ export interface PaymentEvent {
   type: 'pago' | 'recusado' | 'reembolsado' | 'outro';
   orderRef: string;
   amountCents: number | null;
+  /** Id da transação no provedor (Cakto: data.id). Prende o reembolso à mesma compra que liberou o pedido. */
+  txId?: string;
 }
 
 export class SignatureError extends Error {}

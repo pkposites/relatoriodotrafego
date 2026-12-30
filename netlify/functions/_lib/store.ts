@@ -8,6 +8,8 @@ export interface KV {
   setJSON(key: string, value: unknown, opts?: { onlyIfNew?: boolean; ifMatch?: string }): Promise<boolean>;
   getBytes(key: string): Promise<Uint8Array | null>;
   setBytes(key: string, bytes: Uint8Array): Promise<void>;
+  /** Chaves com o prefixo (para a fila de reprocessamento). */
+  list(prefix: string): Promise<string[]>;
 }
 
 export class MemoryKV implements KV {
@@ -31,6 +33,9 @@ export class MemoryKV implements KV {
   async setBytes(key: string, bytes: Uint8Array) {
     this.data.set(key, { v: Buffer.from(bytes).toString('base64'), etag: `e${++this.n}` });
   }
+  async list(prefix: string) {
+    return [...this.data.keys()].filter((k) => k.startsWith(prefix)).sort();
+  }
 }
 
 /** Netlify Blobs. Disponível apenas dentro das funções implantadas na Netlify. */
@@ -53,6 +58,10 @@ export async function blobsKV(storeName: string): Promise<KV> {
     },
     async setBytes(key: string, bytes: Uint8Array) {
       await store.set(key, bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer);
+    },
+    async list(prefix: string) {
+      const { blobs } = await store.list({ prefix });
+      return blobs.map((b) => b.key).sort();
     },
   };
 }

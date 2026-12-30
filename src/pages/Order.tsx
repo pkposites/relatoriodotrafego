@@ -25,6 +25,7 @@ export default function Order() {
   const { id = '' } = useParams();
   const [order, setOrder] = useState<LocalOrder | undefined>(() => getOrder(id));
   const [serverMsg, setServerMsg] = useState<string>();
+  const [outcome, setOutcome] = useState<'recusado' | 'reembolsado'>();
   const [downloadUrl, setDownloadUrl] = useState<string>();
   const update = (patch: Partial<LocalOrder>) =>
     setOrder((o) => {
@@ -44,6 +45,7 @@ export default function Order() {
         if (stop) return;
         update({ status: s.status as LocalOrder['status'] });
         setServerMsg(s.message);
+        setOutcome(s.outcome);
         if (s.downloadUrl) setDownloadUrl(s.downloadUrl);
         if (!['concluido', 'falha'].includes(s.status)) window.setTimeout(poll, 5000);
       } catch {
@@ -113,13 +115,23 @@ export default function Order() {
       <p className="mt-2 flex items-center gap-2 font-semibold" role="status">
         {order.status === 'gerando' && <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden />}
         {order.status === 'concluido' && <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden />}
-        {order.status === 'falha' && <AlertTriangle className="h-4 w-4 text-bad" aria-hidden />}
-        {STATUS_TEXT[order.status]}
+        {(order.status === 'falha' || outcome === 'recusado') && <AlertTriangle className="h-4 w-4 text-bad" aria-hidden />}
+        {outcome === 'reembolsado' ? 'Pedido reembolsado' : outcome === 'recusado' && order.status === 'aguardando_pagamento' ? 'Pagamento não aprovado' : STATUS_TEXT[order.status]}
       </p>
-      {serverMsg && <p className="mt-1 text-sm text-ink-soft">{serverMsg}</p>}
+      {serverMsg && !outcome && <p className="mt-1 text-sm text-ink-soft">{serverMsg}</p>}
 
       <div className="mt-6 space-y-6">
-        {order.status === 'aguardando_pagamento' && (
+        {order.status === 'aguardando_pagamento' && outcome === 'recusado' && (
+          <Card className="border-bad p-6">
+            <p className="font-bold">O pagamento não foi aprovado e nada foi cobrado.</p>
+            <p className="mt-1 text-ink-soft">Você pode tentar de novo, com outra forma de pagamento se preferir. Seu diagnóstico continua salvo.</p>
+            <LinkButton to={`/checkout?produto=${order.product}`} className="mt-4">
+              Tentar pagar de novo
+            </LinkButton>
+          </Card>
+        )}
+
+        {order.status === 'aguardando_pagamento' && outcome !== 'recusado' && (
           <Card className="p-6">
             <p className="text-ink-soft">
               {order.environment === 'demo'
@@ -153,7 +165,14 @@ export default function Order() {
           <Card className="p-6 text-ink-soft">Estamos montando e conferindo o plano. Esta página atualiza sozinha; você pode fechar e voltar pelo link de acesso.</Card>
         )}
 
-        {order.status === 'falha' && (
+        {order.status === 'falha' && outcome === 'reembolsado' && (
+          <Card className="p-6">
+            <p className="font-bold">O valor deste pedido foi devolvido.</p>
+            <p className="mt-1 text-ink-soft">O reembolso foi registrado pela plataforma de pagamento, e o acesso ao plano e ao PDF foi encerrado. O prazo para o dinheiro aparecer depende da forma de pagamento.{SUPPORT_CONTACT ? ` Dúvidas: ${SUPPORT_CONTACT}.` : ''}</p>
+          </Card>
+        )}
+
+        {order.status === 'falha' && outcome !== 'reembolsado' && (
           <Card className="border-bad p-6">
             <p className="font-bold">Não conseguimos gerar seu plano com a qualidade exigida.</p>
             <p className="mt-1 text-ink-soft">Seu pedido continua registrado e será tratado pela equipe. Nenhuma cobrança adicional será feita.{SUPPORT_CONTACT ? ` Suporte: ${SUPPORT_CONTACT}.` : ''}</p>

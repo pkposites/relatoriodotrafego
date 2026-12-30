@@ -1,4 +1,6 @@
-import { ChevronDown } from 'lucide-react';
+import { ChevronDown, ClipboardCopy, Download } from 'lucide-react';
+import { useState } from 'react';
+import { checklistCsv, checklistText, weekMinutes } from '../domain/planExport';
 import type { PlanOutput } from '../ai/outputSchema';
 import { TEMPLATES } from '../domain/templates';
 import { Card } from './ui';
@@ -154,6 +156,8 @@ export function PlanView({ plan }: { plan: PlanOutput }) {
             </li>
           ))}
         </ol>
+        <p className="mt-2 text-sm text-ink-soft">Tempo total da semana: <strong className="tabular">{weekMinutes(plan)} min</strong></p>
+        <ChecklistTools plan={plan} />
         <p className="mt-3 text-xs text-ink-mute">{plan.measurement_plan.execution_vs_results_note}</p>
       </Card>
 
@@ -202,6 +206,29 @@ export function PlanView({ plan }: { plan: PlanOutput }) {
           ))}
         </ul>
       </Card>
+    </div>
+  );
+}
+
+function ChecklistTools({ plan }: { plan: PlanOutput }) {
+  const [copied, setCopied] = useState(false);
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(checklistText(plan));
+      setCopied(true);
+    } catch {
+      setCopied(false);
+    }
+  };
+  const csvHref = `data:text/csv;charset=utf-8,${encodeURIComponent(checklistCsv(plan))}`;
+  return (
+    <div className="mt-3 flex flex-wrap gap-2 print:hidden">
+      <button type="button" onClick={copy} className="inline-flex h-10 items-center gap-2 rounded-xl border border-line px-3 text-sm font-semibold hover:bg-canvas">
+        <ClipboardCopy className="h-4 w-4" aria-hidden /> {copied ? 'Checklist copiado' : 'Copiar checklist'}
+      </button>
+      <a href={csvHref} download="plano-de-sete-dias.csv" className="inline-flex h-10 items-center gap-2 rounded-xl border border-line px-3 text-sm font-semibold hover:bg-canvas">
+        <Download className="h-4 w-4" aria-hidden /> Baixar planilha (CSV)
+      </a>
     </div>
   );
 }

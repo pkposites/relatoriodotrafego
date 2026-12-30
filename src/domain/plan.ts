@@ -45,7 +45,9 @@ function conversionMap(d: Diagnostic, a: Answers): PlanOutput['conversion_map'] 
   const out: PlanOutput['conversion_map'] = [];
   out.push(
     advertises(a)
-      ? { stage: 'Anúncio', status: 'medido', note: 'Impressões e cliques são registrados pelas plataformas.' }
+      ? v.investimento?.precision === 'exato'
+        ? { stage: 'Anúncio', status: 'medido', note: 'Investimento do período informado com valor exato. Cliques e impressões não foram conferidos aqui.' }
+        : { stage: 'Anúncio', status: 'estimado', note: 'Declarado, não verificado: a plataforma registra cliques, mas este diagnóstico não recebeu a métrica exata.' }
       : { stage: 'Anúncio', status: 'nao_se_aplica', note: 'Ainda não há campanhas.' },
   );
   const path = str(a, 'caminho_venda');
@@ -94,6 +96,10 @@ function minutesOf(f: Finding): number {
 function sevenDays(d: Diagnostic, priorities: Finding[], a: Answers): PlanOutput['action_plan'] {
   const short = list(a, 'restricoes').includes('tempo') || is(a, 'b_tempo_semanal', 'menos_1h');
   const cap = short ? 30 : 90; // minutos por dia
+  // Teto da SEMANA informado no aprofundamento (limite superior de cada faixa). Sem resposta: só o teto diário.
+  const weekly = ({ menos_1h: 60, '1_3h': 180, '3_6h': 360 } as Record<string, number>)[str(a, 'b_tempo_semanal') ?? ''] ?? Infinity;
+  const review = weekly <= 60 ? 15 : 30;
+  let left = weekly - review;
   const tasks: PlanOutput['action_plan'] = [];
   const queue: { task: string; owner: string; minutes: number; id: string }[] = [];
   for (const f of priorities) {
@@ -105,12 +111,20 @@ function sevenDays(d: Diagnostic, priorities: Finding[], a: Answers): PlanOutput
   }
   const recurring = priorities.find((f) => f.id === 'registrar_origem' || f.id === 'controle_contatos' || f.id === 'agenda_registro');
   for (let day = 1; day <= 6; day++) {
-    const next = queue.shift();
-    if (next) tasks.push({ day: `Dia ${day}`, task: next.task, owner: next.owner, minutes: next.minutes, priority_id: next.id });
-    else if (recurring) tasks.push({ day: `Dia ${day}`, task: `Manter o registro iniciado (${recurring.action.what.toLowerCase()}) — sem novas mudanças.`, owner: recurring.action.owner, minutes: 10, priority_id: recurring.id });
-    else tasks.push({ day: `Dia ${day}`, task: 'Observar, sem novas mudanças.', owner: 'Você', minutes: 5, priority_id: null });
+    const next = queue[0];
+    if (next && next.minutes <= left) {
+      queue.shift();
+      left -= next.minutes;
+      tasks.push({ day: `Dia ${day}`, task: next.task, owner: next.owner, minutes: next.minutes, priority_id: next.id });
+    } else if (recurring && left >= 10) {
+      left -= 10;
+      tasks.push({ day: `Dia ${day}`, task: `Manter o registro iniciado (${recurring.action.what.toLowerCase()}) — sem novas mudanças.`, owner: recurring.action.owner, minutes: 10, priority_id: recurring.id });
+    } else if (left >= 5) {
+      left -= 5;
+      tasks.push({ day: `Dia ${day}`, task: 'Observar, sem novas mudanças.', owner: 'Você', minutes: 5, priority_id: null });
+    } else tasks.push({ day: `Dia ${day}`, task: 'Sem tarefa: o tempo informado para a semana já foi usado.', owner: 'Você', minutes: 0, priority_id: null });
   }
-  tasks.push({ day: 'Dia 7', task: 'Revisão da semana: o que foi concluído pelos critérios de conclusão e o que ficou pendente. Anote a decisão para a próxima semana.', owner: 'Você', minutes: 30, priority_id: null });
+  tasks.push({ day: 'Dia 7', task: 'Revisão da semana: o que foi concluído pelos critérios de conclusão e o que ficou pendente. Anote a decisão para a próxima semana.', owner: 'Você', minutes: review, priority_id: null });
   if (queue.length) tasks.push({ day: 'Semana 2', task: `Continuar: ${queue.map((q) => q.task.split(':')[0]).filter((v, i, arr) => arr.indexOf(v) === i).join('; ')}.`, owner: queue[0].owner, minutes: queue.reduce((s, q) => s + q.minutes, 0), priority_id: queue[0].id });
   void d;
   return tasks;

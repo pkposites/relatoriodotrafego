@@ -5,7 +5,7 @@ import { FieldInput } from '../components/FieldInput';
 import { Button, ProgressBar } from '../components/ui';
 import { isComplete, pruneHidden, resolve, screenComplete, visibleFields, visibleScreens } from '../domain/questionnaire';
 import type { Answers, RawValue } from '../domain/types';
-import { track } from '../lib/analytics';
+import { diagnosisCompleted, track } from '../lib/analytics';
 import { loadQuiz, newQuiz, saveQuiz, type QuizState } from '../lib/storage';
 
 const AUTO_ADVANCE_MS = 320;
@@ -69,7 +69,7 @@ export default function Quiz() {
     const next = { ...state, answers, completedAt };
     setState(next);
     saveQuiz(next);
-    track('diagnostico_concluido', { duration_s: Math.round((Date.parse(completedAt) - Date.parse(state.startedAt)) / 1000) });
+    diagnosisCompleted(state.sessionId, Math.round((Date.parse(completedAt) - Date.parse(state.startedAt)) / 1000), answers);
     navigate('/resultado');
   };
 

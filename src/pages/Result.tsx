@@ -9,7 +9,7 @@ import { buildDiagnostic, profileText, strengthOf } from '../domain/diagnostic';
 import { optionLabel, resolve, visibleFields, visibleScreens } from '../domain/questionnaire';
 import { PILLARS } from '../domain/scoring';
 import type { ReadinessItem } from '../domain/types';
-import { track } from '../lib/analytics';
+import { syncDiagnosis, track } from '../lib/analytics';
 import { clearQuiz, loadQuiz } from '../lib/storage';
 
 const READY: Record<ReadinessItem['status'], { label: string; icon: typeof Check; cls: string }> = {
@@ -37,7 +37,9 @@ export default function Result() {
   const [showAnswers, setShowAnswers] = useState(false);
   useEffect(() => {
     if (d) track('resultado_visto', { mode: d.record.assessment.mode });
-  }, [d]);
+    // Se o registro do diagnóstico falhou ao concluir, tenta de novo aqui (sem recontar o Lead).
+    if (d && quiz) void syncDiagnosis(quiz.sessionId, quiz.answers);
+  }, [d, quiz]);
 
   if (!quiz || !d) {
     const partial = quiz && Object.keys(quiz.answers).length > 0;
@@ -212,24 +214,14 @@ export default function Result() {
           <p className="font-bold">Também identificamos</p>
           <ul className="mt-2 space-y-1 text-sm text-ink-soft">
             {others.map((f) => (
-              <li key={f.id}>• {f.title}</li>
+              <li key={f.id} className="flex gap-2">
+                <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-ink-mute" aria-hidden /> {f.title}
+              </li>
             ))}
           </ul>
           <p className="mt-2 text-xs text-ink-mute">No Plano de Ação do Tráfego cada item vem com fato, evidência, ação e critério de conclusão.</p>
         </Card>
       )}
-
-      <Card className="mt-6 p-5">
-        <p className="flex items-center gap-2 font-bold">
-          <ShieldAlert className="h-4 w-4 text-ink-mute" aria-hidden /> Limitações desta avaliação
-        </p>
-        <ul className="mt-2 space-y-1 text-sm text-ink-soft">
-          <li>• Baseada nas suas respostas. Não acessamos contas de anúncio, site ou criativos.</li>
-          {hasLink && <li>• O link que você informou foi registrado, mas não foi acessado.</li>}
-          {as.coverage.unknownFields.length > 0 && <li>• {as.coverage.unknownFields.length} resposta(s) “não sei” ficaram fora da nota.</li>}
-          <li>• {as.confidenceStatement}</li>
-        </ul>
-      </Card>
 
       <section className="card mt-8 overflow-hidden border-2 border-brand shadow-lift" aria-labelledby="oferta">
         <div className="grid gap-6 p-6 sm:p-8 md:grid-cols-[1.4fr_1fr] md:items-center">
@@ -237,7 +229,7 @@ export default function Result() {
             <h2 id="oferta" className="text-2xl font-extrabold tracking-tight">{plan.name}</h2>
             <p className="mt-2 text-ink-soft">A avaliação gratuita mostra a principal hipótese. O plano mostra o que fazer, em que ordem e como verificar.</p>
             <ul className="mt-4 space-y-2 text-sm">
-              {['Relação entre cada resposta e cada prioridade', 'Cálculos compatíveis com os seus números', 'Sequência de execução em sete dias', 'Modelos aplicáveis ao seu caso', 'Critérios de conclusão e plano de acompanhamento'].map((f) => (
+              {[pr.ordered.length > 3 ? `Até 3 prioridades escolhidas entre os ${pr.ordered.length} pontos deste diagnóstico, ligadas às suas respostas` : 'As prioridades deste diagnóstico, ligadas às suas respostas', 'Passo a passo, responsável e critério de conclusão para cada ação', 'Cálculos feitos só com os números que você informar', 'Sequência de execução em sete dias', 'Modelos prontos e plano de acompanhamento'].map((f) => (
                 <li key={f} className="flex gap-2">
                   <Check className="mt-0.5 h-4 w-4 shrink-0 text-ok" aria-hidden /> {f}
                 </li>
@@ -250,6 +242,7 @@ export default function Result() {
           <div className="rounded-2xl bg-canvas p-5 text-center">
             <p className="tabular text-4xl font-extrabold tracking-tight">{plan.price}</p>
             <p className="text-xs text-ink-mute">{plan.priceNote}</p>
+            <p className="mt-1 text-xs text-ink-mute">Sem assinatura. Entrega na tela e em PDF.</p>
             <LinkButton to={plan.href} size="lg" className="mt-4 h-auto w-full py-3" onClick={() => track('oferta_clique', { plan: 'plano', source: 'resultado' })}>
               {plan.cta}
             </LinkButton>
@@ -259,6 +252,18 @@ export default function Result() {
           </div>
         </div>
       </section>
+
+      <Card className="mt-6 p-5">
+        <p className="flex items-center gap-2 font-bold">
+          <ShieldAlert className="h-4 w-4 text-ink-mute" aria-hidden /> Limitações desta avaliação
+        </p>
+        <ul className="mt-2 space-y-1 text-sm text-ink-soft">
+          <li>• Baseada nas suas respostas. Não acessamos contas de anúncio, site ou criativos.</li>
+          {hasLink && <li>• O link que você informou foi registrado, mas não foi acessado.</li>}
+          {as.coverage.unknownFields.length > 0 && <li>• {as.coverage.unknownFields.length} resposta(s) “não sei” ficaram fora da nota.</li>}
+          <li>• {as.confidenceStatement}</li>
+        </ul>
+      </Card>
 
       <div className="mt-4 flex flex-col gap-3 sm:flex-row">
         <Button variant="secondary" onClick={() => setShowAnswers((v) => !v)} aria-expanded={showAnswers} aria-controls="answers">
