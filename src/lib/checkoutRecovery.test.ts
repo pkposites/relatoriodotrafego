@@ -49,6 +49,8 @@ describe('recovery of paid checkout', () => {
   it('allows one initial opening and no new charge link until a fresh refusal', () => {
     expect(canStartCheckout(order, -1)).toBe(false);
     expect(canStartCheckout(order, 0)).toBe(true);
+    expect(canStartCheckout({ ...order, purchaseRevocationPending: true }, 0)).toBe(false);
+    expect(canStartCheckout({ ...order, purchaseRevocationPending: false }, 0)).toBe(true);
     const opened = { ...order, checkoutOpenedAt: '2026-12-29T00:01:00Z', checkoutAttemptRevision: 0 };
     expect(canStartCheckout(opened, 0)).toBe(false); // QR or boleto pending; no fresh refusal.
     expect(canStartCheckout(opened, 1)).toBe(true); // new server-confirmed refusal.

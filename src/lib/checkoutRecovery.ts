@@ -28,8 +28,8 @@ export function canOpenPayment(status: string, outcome?: 'recusado' | 'reembolsa
 /** A waiting QR/payment does not grant another opening. Only a fresh,
  * server-recorded refusal grants one retry, and the callback is unchanged.
  */
-export function canStartCheckout(order: Pick<LocalOrder, 'checkoutOpenedAt' | 'checkoutAttemptRevision'>, refusals: number) {
-  if (!Number.isSafeInteger(refusals) || refusals < 0) return false;
+export function canStartCheckout(order: Pick<LocalOrder, 'checkoutOpenedAt' | 'checkoutAttemptRevision' | 'purchaseRevocationPending'>, refusals: number) {
+  if (order.purchaseRevocationPending || !Number.isSafeInteger(refusals) || refusals < 0) return false;
   return !order.checkoutOpenedAt || refusals > (order.checkoutAttemptRevision ?? 0);
 }
 

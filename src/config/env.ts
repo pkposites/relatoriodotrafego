@@ -14,6 +14,8 @@ export const SUPPORT_URL = 'https://wa.me/5511991912707';
 /** Prazo de entrega do especialista — só exibido quando configurado. */
 export const SPECIALIST_DEADLINE = (import.meta.env?.VITE_SPECIALIST_DEADLINE as string | undefined) ?? null;
 export const API_BASE = '/.netlify/functions';
+/** Candidate only. Never enable before approval, revised privacy and Cakto RDT pixel off. */
+export const PURCHASE_CONSENT_ON = ((import.meta.env?.VITE_PURCHASE_CONSENT as string | undefined) ?? '') === 'on';
 /**
  * Cobrança do Plano. VITE_PAYWALL=off libera o Plano sem pagamento (limites diários no servidor).
  * Padrão: ligada. Para voltar a cobrar, basta remover/alterar a variável e publicar.

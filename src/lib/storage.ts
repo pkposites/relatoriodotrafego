@@ -24,6 +24,8 @@ export interface LocalOrder {
   checkoutUrl?: string;
   checkoutOpenedAt?: string;
   checkoutAttemptRevision?: number;
+  purchaseConsent?: 'granted' | 'denied' | 'revoked';
+  purchaseRevocationPending?: boolean;
   product: 'plano' | 'especialista';
   environment: 'demo' | 'test' | 'production';
   diagnosticId: string;
@@ -80,14 +82,18 @@ export function saveOrder(o: LocalOrder) {
   // A stale tab polling status must not erase a checkout attempt already opened
   // in another tab. Retain the most recent refusal revision across status writes.
   const keepAttempt = old?.checkoutOpenedAt && (old.checkoutAttemptRevision ?? 0) >= (o.checkoutAttemptRevision ?? -1);
-  const nextOrder = keepAttempt ? { ...o, checkoutOpenedAt: old.checkoutOpenedAt, checkoutAttemptRevision: old.checkoutAttemptRevision ?? 0 } : o;
+  const attempted = keepAttempt ? { ...o, checkoutOpenedAt: old.checkoutOpenedAt, checkoutAttemptRevision: old.checkoutAttemptRevision ?? 0 } : o;
+  // Stale tabs/status polling cannot undo a confirmed or pending withdrawal.
+  const consent = old?.purchaseConsent === 'revoked' ? 'revoked' : o.purchaseConsent ?? old?.purchaseConsent;
+  const revocationPending = consent === 'granted' && !!(old?.purchaseRevocationPending || o.purchaseRevocationPending);
+  const nextOrder = { ...attempted, purchaseConsent: consent, purchaseRevocationPending: revocationPending };
   const next = [nextOrder, ...list];
   // Never silently drop a paid order's private access token when new orders arrive.
   const protectedOrders = next.filter((x) => x.environment !== 'demo' && !!x.accessToken && x.access !== 'gratuito');
   const otherOrders = next.filter((x) => !protectedOrders.includes(x)).slice(0, 20);
   write(ORDERS_KEY, [...protectedOrders, ...otherOrders]);
   const persisted = getOrder(o.id);
-  return !!persisted && persisted.accessToken === o.accessToken && persisted.checkoutUrl === o.checkoutUrl && persisted.checkoutAttemptRevision === nextOrder.checkoutAttemptRevision;
+  return !!persisted && persisted.accessToken === o.accessToken && persisted.checkoutUrl === o.checkoutUrl && persisted.checkoutAttemptRevision === nextOrder.checkoutAttemptRevision && persisted.purchaseConsent === nextOrder.purchaseConsent && persisted.purchaseRevocationPending === nextOrder.purchaseRevocationPending;
 }
 
 export interface ConsultingRequest {

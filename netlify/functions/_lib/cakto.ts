@@ -40,9 +40,6 @@ export interface CaktoOrderSlim {
   offerId: string;
   offerPrice: number | null;
   paidAt?: string;
-  fbp?: string;
-  fbc?: string;
-  checkoutUrl?: string;
 }
 
 export interface CaktoItem {
@@ -118,9 +115,6 @@ export function translateCakto(payload: unknown, rules: CaktoRules): { items: Ca
         offerId,
         offerPrice: num(o.offer?.price),
         paidAt: str(o.paidAt, 40),
-        fbp: str(o.fbp)?.startsWith('fb.') ? o.fbp : undefined,
-        fbc: str(o.fbc)?.startsWith('fb.') ? o.fbc : undefined,
-        checkoutUrl: str(o.checkoutUrl, 300),
       },
     });
   }

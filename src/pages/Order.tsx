@@ -12,6 +12,7 @@ import { api } from '../lib/api';
 import { buildAll, businessLabel, pdfMeta } from '../lib/planBuilder';
 import { getOrder, saveOrder, type LocalOrder } from '../lib/storage';
 import { canOpenPayment, canStartCheckout, safeCheckoutUrl } from '../lib/checkoutRecovery';
+import { revokePurchaseForOrder, PURCHASE_CONSENT_UPDATE } from '../lib/purchaseConsentClient';
 import { buildPlanDocument } from '../pdf/planDocument';
 import { downloadPdf } from '../pdf/renderBrowser';
 
@@ -31,6 +32,13 @@ export default function Order() {
   const [downloadUrl, setDownloadUrl] = useState<string>();
   const [serverChecked, setServerChecked] = useState(false);
   const [refusals, setRefusals] = useState(-1);
+  const [revoking, setRevoking] = useState(false);
+  const [consentError, setConsentError] = useState<string>();
+  useEffect(() => {
+    const refresh = () => { const latest = getOrder(id); if (latest) setOrder(latest); };
+    window.addEventListener(PURCHASE_CONSENT_UPDATE, refresh);
+    return () => window.removeEventListener(PURCHASE_CONSENT_UPDATE, refresh);
+  }, [id]);
   const update = (patch: Partial<LocalOrder>) =>
     setOrder((o) => {
       if (!o) return o;
@@ -47,7 +55,7 @@ export default function Order() {
       try {
         const s = await api.status(order.id, order.accessToken!);
         if (stop) return;
-        update({ status: s.status as LocalOrder['status'] });
+        update({ status: s.status as LocalOrder['status'], purchaseConsent: s.purchaseConsent });
         setServerMsg(s.message);
         setOutcome(s.outcome);
         setServerChecked(true);
@@ -109,14 +117,15 @@ export default function Order() {
   const canPay = serverChecked && canOpenPayment(order.status, outcome, serverMsg);
   const freshAttempt = canStartCheckout(order, refusals);
   const refusal = outcome === 'recusado' && canPay && freshAttempt;
-  const paymentLink = order.environment !== 'demo' && canPay && freshAttempt && checkoutUrl
+  const withdrawalPending = order.purchaseRevocationPending || revoking || (!!consentError && order.purchaseConsent === 'granted');
+  const paymentLink = order.environment !== 'demo' && canPay && freshAttempt && !withdrawalPending && checkoutUrl
     ? (
       <div className="mt-4">
         <a href={checkoutUrl} target="_blank" rel="noopener noreferrer" referrerPolicy="no-referrer"
           className="inline-flex h-11 items-center justify-center rounded-xl bg-brand px-4 font-semibold text-white"
           onClick={(event) => {
             const stored = getOrder(order.id);
-            if (!stored || !canStartCheckout(stored, refusals)) {
+            if (!stored || stored.purchaseRevocationPending || withdrawalPending || !canStartCheckout(stored, refusals)) {
               event.preventDefault();
               setOrder(stored ?? order);
               return;
@@ -158,11 +167,26 @@ export default function Order() {
       <p className="mt-3 text-sm text-ink-soft">Você pode voltar pela seção <Link to="/meus-pedidos" className="font-semibold text-brand hover:underline">Meus pedidos</Link> neste navegador. Mantenha os dados do site salvos.{' '}Suporte: <SupportLink />.</p>
 
       <div className="mt-6 space-y-6">
+        {order.environment !== 'demo' && order.purchaseConsent && <Card className="p-5 text-sm text-ink-soft">
+          <p className="font-bold text-ink">Autorização opcional de medição desta compra</p>
+          <p className="mt-1">{order.purchaseConsent === 'granted' ? withdrawalPending ? 'Retirada aguardando confirmação do servidor. O pagamento poderá ser iniciado sem medição após a confirmação da retirada.' : 'Autorizada. Pode ser retirada sem alterar seu pedido ou acesso.' : order.purchaseConsent === 'revoked' ? 'Retirada registrada no servidor. Eventos já enviados antes da retirada não podem ser recolhidos automaticamente.' : 'Não autorizada. Isso não altera seu pedido ou acesso.'}</p>
+          {order.purchaseConsent === 'granted' && <Button variant="secondary" className="mt-3" disabled={revoking} onClick={async () => {
+            setRevoking(true);
+            setConsentError(undefined);
+            try {
+              const state = await revokePurchaseForOrder(order);
+              update({ purchaseConsent: state, purchaseRevocationPending: false });
+            } catch {
+              setConsentError('Não foi possível confirmar a retirada. Tente novamente ou contate o suporte. A opção não é obrigatória para comprar.');
+            } finally { setRevoking(false); }
+          }}>{revoking ? 'Confirmando retirada...' : 'Retirar autorização de medição'}</Button>}
+          {consentError && <p role="alert" className="mt-2 text-bad-700">{consentError}</p>}
+        </Card>}
         {order.status === 'aguardando_pagamento' && refusal && (
           <Card className="border-bad p-6">
             <p className="font-bold">O pagamento não foi aprovado e nada foi cobrado.</p>
             <p className="mt-1 text-ink-soft">Você pode tentar de novo, com outra forma de pagamento se preferir. Seu diagnóstico continua salvo.</p>
-            {paymentLink ?? <p className="mt-3 text-sm text-ink-soft">Se não aparecer a opção de pagamento, procure o suporte com o número deste pedido. Não crie outro pedido para tentar pagar de novo.</p>}
+            {paymentLink ?? <p className="mt-3 text-sm text-ink-soft">{withdrawalPending ? 'Aguarde a confirmação da retirada de autorização antes de iniciar outro pagamento. O consentimento não é obrigatório.' : 'Se não aparecer a opção de pagamento, procure o suporte com o número deste pedido. Não crie outro pedido para tentar pagar de novo.'}</p>}
           </Card>
         )}
 
@@ -174,7 +198,7 @@ export default function Order() {
                 : 'Assim que a plataforma de pagamento confirmar, esta página atualiza sozinha. Isso costuma levar alguns instantes; pagamentos por boleto podem demorar mais.'}
             </p>
             {paymentLink}
-            {order.environment !== 'demo' && !paymentLink && <p className="mt-3 text-sm text-ink-soft">{!serverChecked ? 'Verificando o pedido antes de liberar o pagamento...' : canPay && !freshAttempt ? 'O pagamento já foi aberto. Volte à aba da Cakto para continuar e aguarde a confirmação. Se a aba foi fechada, procure o suporte com seu número de pedido. Não faça outro pagamento enquanto este estiver pendente.' : 'Não foi possível disponibilizar o link seguro de pagamento. Procure o suporte com o número deste pedido. Não pague por outro link.'}</p>}
+            {order.environment !== 'demo' && !paymentLink && <p className="mt-3 text-sm text-ink-soft">{withdrawalPending ? 'Aguarde a confirmação da retirada de autorização antes de abrir o pagamento. Você poderá comprar sem autorizar publicidade.' : !serverChecked ? 'Verificando o pedido antes de liberar o pagamento...' : canPay && !freshAttempt ? 'O pagamento já foi aberto. Volte à aba da Cakto para continuar e aguarde a confirmação. Se a aba foi fechada, procure o suporte com seu número de pedido. Não faça outro pagamento enquanto este estiver pendente.' : 'Não foi possível disponibilizar o link seguro de pagamento. Procure o suporte com o número deste pedido. Não pague por outro link.'}</p>}
             {order.environment === 'demo' && (
               <Button
                 className="mt-4"

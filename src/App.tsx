@@ -2,6 +2,7 @@ import { useEffect } from 'react';
 import { Route, Routes, useLocation } from 'react-router-dom';
 import { loadPixel, pixelEvent } from './lib/metaPixel';
 import Layout from './components/Layout';
+import { PurchaseConsentNotice } from './components/PurchaseConsentNotice';
 import AdminDemo from './pages/AdminDemo';
 import Checkout from './pages/Checkout';
 import Consulting from './pages/Consulting';
@@ -46,6 +47,7 @@ export default function App() {
   return (
     <>
       <RouteEffects />
+      <PurchaseConsentNotice />
       <Routes>
         <Route element={<Layout />}>
           <Route index element={<Landing />} />

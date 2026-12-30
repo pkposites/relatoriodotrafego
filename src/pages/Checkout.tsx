@@ -3,11 +3,13 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { Button, Card, LinkButton } from '../components/ui';
 import { SupportLink } from '../components/SupportLink';
-import { IS_DEMO, IS_FREE, APP_ENV, TURNSTILE_SITE_KEY } from '../config/env';
+import { IS_DEMO, IS_FREE, APP_ENV, TURNSTILE_SITE_KEY, PURCHASE_CONSENT_ON } from '../config/env';
+import { getConsent, onConsentChange } from '../lib/metaPixel';
+import { revokePurchaseForOrder } from '../lib/purchaseConsentClient';
 import { PRODUCTS } from '../data/plans';
 import { track } from '../lib/analytics';
 import { api } from '../lib/api';
-import { loadOrders, loadQuiz, newId, saveOrder } from '../lib/storage';
+import { getOrder, loadOrders, loadQuiz, newId, saveOrder } from '../lib/storage';
 import { findRecoverablePaidOrder, safeCheckoutUrl } from '../lib/checkoutRecovery';
 
 const FREE_STEPS = [
@@ -73,10 +75,17 @@ export default function Checkout() {
   const [email, setEmail] = useState('');
   const [error, setError] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [purchaseOptIn, setPurchaseOptIn] = useState(false);
+  const [withdrawalNotSaved, setWithdrawalNotSaved] = useState(false);
+  const optInWithdrawn = useRef(false);
+  useEffect(() => onConsentChange((choice) => {
+    if (choice !== 'granted') { optInWithdrawn.current = true; setPurchaseOptIn(false); }
+  }), []);
   const needsHuman = !IS_DEMO && !!TURNSTILE_SITE_KEY;
   const human = useTurnstile(needsHuman);
   const free = IS_FREE && product.id === 'plano';
   const steps = free ? FREE_STEPS : STEPS;
+  const optionalPurchaseMeasurement = PURCHASE_CONSENT_ON && !IS_DEMO && !free && product.id === 'plano';
   const recovering = !IS_DEMO && !free && quiz?.completedAt
     ? findRecoverablePaidOrder(loadOrders(), APP_ENV, quiz.sessionId, product.id === 'especialista' ? 'especialista' : 'plano')
     : undefined;
@@ -89,6 +98,13 @@ export default function Checkout() {
         <LinkButton to="/diagnostico" size="lg" className="mt-6">Fazer o diagnóstico</LinkButton>
       </div>
     );
+  }
+
+  if (withdrawalNotSaved) {
+    return <div className="mx-auto max-w-lg px-4 py-16 text-center sm:px-6">
+      <h1 className="text-2xl font-bold">Retirada de autorização ainda não confirmada</h1>
+      <p className="mt-2 text-ink-soft">Não foi possível guardar a retirada neste navegador nem confirmá-la no servidor. Nenhum pagamento foi iniciado. Fale com o <SupportLink /> antes de abrir o pagamento. A compra não exige autorização de publicidade.</p>
+    </div>;
   }
 
   if (recovering) {
@@ -117,14 +133,33 @@ export default function Checkout() {
     setBusy(true);
     try {
       const productId = product.id === 'especialista' ? 'especialista' : 'plano';
-      const r = await api.createOrder({ product: productId, diagnosticId: quiz.sessionId, answers: quiz.answers, links, contact: { email }, turnstileToken: human.token });
+      const purchaseChoice = optionalPurchaseMeasurement
+        ? { version: 1 as const, granted: purchaseOptIn && !optInWithdrawn.current, useSiteCookies: getConsent() === 'granted' } : undefined;
+      const r = await api.createOrder({ product: productId, diagnosticId: quiz.sessionId, answers: quiz.answers, links, contact: { email }, turnstileToken: human.token, purchaseChoice });
       const status = r.status === 'aguardando_informacoes' ? 'aguardando_informacoes' : 'aguardando_pagamento';
       const checkoutUrl = safeCheckoutUrl(r.checkoutUrl, r.orderId, r.accessToken);
-      const saved = saveOrder({ id: r.orderId, accessToken: r.accessToken, access: r.access, checkoutUrl, product: productId, environment: APP_ENV, diagnosticId: quiz.sessionId, answers: quiz.answers, links, status, createdAt: new Date().toISOString() });
+      const localOrder = { id: r.orderId, accessToken: r.accessToken, access: r.access, checkoutUrl, product: productId, environment: APP_ENV, diagnosticId: quiz.sessionId, answers: quiz.answers, links, status, createdAt: new Date().toISOString(), purchaseConsent: r.purchaseConsent } as const;
+      const saved = saveOrder(localOrder);
       if (!saved) {
         setBusy(false);
         setError('Não foi possível guardar o acesso ao pedido neste navegador. Nenhum pagamento foi iniciado. Ative o armazenamento local e tente novamente.');
         return;
+      }
+      // A preference withdrawn while the order request was in flight is sent to
+      // the server before the user can proceed. On network failure the pending
+      // marker/notice remains; no false claim that revocation succeeded.
+      if (r.purchaseConsent === 'granted' && optInWithdrawn.current) {
+        try { await revokePurchaseForOrder(localOrder); }
+        catch {
+          // Normal network failure leaves a persisted pending marker; the order
+          // page blocks opening payment until server confirms. If storage also
+          // failed, keep the user here rather than showing the pending checkout.
+          if (!getOrder(localOrder.id)?.purchaseRevocationPending) {
+            setWithdrawalNotSaved(true);
+            setBusy(false);
+            return;
+          }
+        }
       }
       // Stay on the order; payment is a deliberate new-tab link from that page.
       navigate('/pedido/' + encodeURIComponent(r.orderId));
@@ -178,6 +213,14 @@ export default function Checkout() {
               <p className="mt-1 text-xs text-ink-mute">Usado para identificar o pedido e oferecer suporte. Não é enviado à IA. O acesso ficará salvo neste navegador.</p>
             </div>
           )}
+          {optionalPurchaseMeasurement && <fieldset className="mt-4 rounded-xl border border-line p-3 text-sm text-ink-soft">
+            <legend className="px-1 font-semibold text-ink">Publicidade (opcional)</legend>
+            <label className="flex items-start gap-2">
+              <input type="checkbox" className="mt-1" checked={purchaseOptIn} disabled={busy} onChange={(e) => { optInWithdrawn.current = !e.target.checked; setPurchaseOptIn(e.target.checked); }} />
+              Autorizo a QVN Ads a informar à Meta, pela API de Conversões, a confirmação e o valor desta compra para medir anúncios, usando um identificador opaco e, se já autorizados neste site, os identificadores de cookies da Meta.
+            </label>
+            <p className="mt-2">Não enviamos seu e-mail, telefone ou respostas do diagnóstico para essa medição. Não marcar esta opção não altera o preço, a compra, o pagamento nem o acesso. A autorização pode ser retirada a qualquer momento em Meus pedidos ou nas preferências de cookies. O repasse é feito apenas quando o pagamento é confirmado e a autorização continua válida no servidor.</p>
+          </fieldset>}
           {needsHuman && <div ref={human.ref} className="mt-4 min-h-[65px]" />}
           {!IS_DEMO && <div className="mt-5 rounded-xl border border-line p-3 text-sm text-ink-soft">
             <p>Fornecedor: QVN Ads — CNPJ 31.535.502/0001-40.</p>

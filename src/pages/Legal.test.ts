@@ -8,7 +8,7 @@ import MyOrders from './MyOrders';
 
 vi.mock('../config/env', async () => {
   const actual = await vi.importActual<typeof import('../config/env')>('../config/env');
-  return { ...actual, APP_ENV: 'production', IS_DEMO: false, IS_FREE: true, PAYWALL_ON: false };
+  return { ...actual, APP_ENV: 'production', IS_DEMO: false, IS_FREE: true, PAYWALL_ON: false, PURCHASE_CONSENT_ON: false };
 });
 vi.mock('../lib/metaPixel', async () => {
   const actual = await vi.importActual<typeof import('../lib/metaPixel')>('../lib/metaPixel');

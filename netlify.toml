@@ -6,12 +6,18 @@
   NODE_VERSION = "20"
   # Produção: plano gerado pela IA no servidor. APP_MODE e PAYWALL das funções ficam no painel da Netlify.
   VITE_APP_MODE = "production"
-  # Cobrança desligada por enquanto: Plano grátis com limites diários no servidor.
-  # Para voltar a cobrar: VITE_PAYWALL = "on" aqui e PAYWALL=on no painel da Netlify.
+  # Fora de produção: plano gratuito com limites diários no servidor.
+  # Produção usa o override abaixo e PAYWALL no painel da Netlify.
   VITE_PAYWALL = "off"
+  # Purchase opcional por servidor: padrão off fora de produção.
+  VITE_PURCHASE_CONSENT = "off"
   # Pixel da Meta "Serviços" (ID público). Só carrega após o consentimento do visitante.
   VITE_META_PIXEL_ID = "2018578222100683"
   APP_MODE = "production"
+
+[context.production.environment]
+  VITE_PAYWALL = "on"
+  VITE_PURCHASE_CONSENT = "on"
 
 [functions]
   directory = "netlify/functions"

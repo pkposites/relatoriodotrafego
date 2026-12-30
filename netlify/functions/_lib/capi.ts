@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { ServerConfig } from './config';
-import type { CaktoOrderSlim } from './cakto';
+import { validMetaCookie } from './purchaseConsent';
 
 /** API de Conversões da Meta pelo servidor da Netlify. Sem nome, e-mail ou telefone. */
 
@@ -65,24 +65,39 @@ export function leadPayload(eventId: string, sourceUrl: string, ip: string | nul
   };
 }
 
-/** Purchase do servidor: só depois do pedido liberado com valor conferido. id purchase_<pedido Cakto>, valor do pedido. */
-export function purchasePayload(o: CaktoOrderSlim, valueCents: number, nowS: number, testCode?: string) {
-  const user_data: Record<string, string | string[]> = { external_id: [createHash('sha256').update(o.id).digest('hex')] };
-  if (o.fbp) user_data.fbp = o.fbp;
-  if (o.fbc) user_data.fbc = o.fbc;
-  const paid = o.paidAt ? Math.floor(Date.parse(o.paidAt) / 1000) : nowS;
+/** Purchase do servidor: só depois do pedido liberado com valor conferido. ID opaco estável do pedido, valor conferido. */
+export function purchaseEventId(orderId: string) {
+  return 'purchase_' + createHash('sha256').update('rdt-purchase:' + orderId).digest('hex');
+}
+
+/** Call only after the paid-order/consent CAS in the inbox.
+ * Stable event ID and timestamp across retries; opaque hashed order reference only,
+ * canonical source path, and separately consented first-party cookies if present.
+ */
+export function purchasePayload(o: { orderId: string; paidAt: string; publicBaseUrl: string; fbp?: string; fbc?: string }, valueCents: number, nowS: number, testCode?: string) {
+  const paid = Math.floor(Date.parse(o.paidAt) / 1000);
+  if (!Number.isFinite(paid) || paid > nowS || paid <= nowS - 7 * 86400) return null;
+  let source: string;
+  try {
+    const u = new URL(o.publicBaseUrl);
+    if (u.protocol !== 'https:' || u.username || u.password) return null;
+    source = u.origin + '/checkout';
+  } catch { return null; }
+  const user_data: Record<string, string | string[]> = { external_id: [createHash('sha256').update('rdt-order:' + o.orderId).digest('hex')] };
+  const fbp = validMetaCookie('fbp', o.fbp, paid * 1000);
+  const fbc = validMetaCookie('fbc', o.fbc, paid * 1000);
+  if (fbp) user_data.fbp = fbp;
+  if (fbc) user_data.fbc = fbc;
   return {
-    data: [
-      {
-        event_name: 'Purchase',
-        event_time: Number.isFinite(paid) && paid <= nowS && paid > nowS - 7 * 86400 ? paid : nowS,
-        event_id: `purchase_${o.id}`,
-        action_source: 'website',
-        ...(o.checkoutUrl ? { event_source_url: o.checkoutUrl } : {}),
-        user_data,
-        custom_data: { currency: 'BRL', value: valueCents / 100, content_name: 'Plano de Ação do Tráfego', order_id: o.id },
-      },
-    ],
+    data: [{
+      event_name: 'Purchase',
+      event_time: paid,
+      event_id: purchaseEventId(o.orderId),
+      action_source: 'website',
+      event_source_url: source,
+      user_data,
+      custom_data: { currency: 'BRL', value: valueCents / 100, content_name: 'Plano de Ação do Tráfego' },
+    }],
     ...(testCode ? { test_event_code: testCode } : {}),
   };
 }

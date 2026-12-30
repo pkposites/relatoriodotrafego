@@ -4,11 +4,12 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { PROFILES } from '../../../src/domain/profiles';
-import { browserPayload, parseBrowserEvent, purchasePayload } from './capi';
+import { browserPayload, parseBrowserEvent, purchaseEventId, purchasePayload } from './capi';
 import { caktoSignature, translateCakto, verifyCakto } from './cakto';
 import { inboxPrefix, reconcileCakto, receiveCakto, type InboxEntry } from './caktoInbox';
 import { loadConfig } from './config';
-import { createOrder, getOrder, statusView, type Deps } from './orders';
+import { createOrder, getOrder, revokeOrderPurchaseConsent, statusView, type Deps } from './orders';
+import { parsePurchaseChoice, type PurchaseChoice } from './purchaseConsent';
 import { MemoryKV } from './store';
 
 const SECRET = 'segredo-cakto-ficticio';
@@ -20,10 +21,14 @@ const ENV = {
 };
 const answers = PROFILES.local_whatsapp.answers;
 const NOW = Date.parse('2026-12-29T22:00:00Z');
+const COOKIE_FBP = 'fb.1.' + String(NOW - 60000) + '.123456';
+const COOKIE_FBC = 'fb.1.' + String(NOW - 60000) + '.TestClick123';
+const GRANT: PurchaseChoice = { version: 1, granted: true, fbp: COOKIE_FBP, fbc: COOKIE_FBC };
 
 class FlakyKV extends MemoryKV {
   failOrderReads = 0;
   failInboxWrites = false;
+  beforeDispatch?: () => Promise<void>;
   async getJSON<T>(key: string) {
     if (this.failOrderReads > 0 && key.includes('/orders/')) {
       this.failOrderReads--;
@@ -33,6 +38,9 @@ class FlakyKV extends MemoryKV {
   }
   async setJSON(key: string, value: unknown, opts?: { onlyIfNew?: boolean; ifMatch?: string }) {
     if (this.failInboxWrites && key.includes('/cakto-inbox/')) throw new Error('armazenamento fora do ar');
+    if (this.beforeDispatch && key.includes('/orders/') && !!(value as { purchaseDispatchCheckedAt?: string }).purchaseDispatchCheckedAt) {
+      const hook = this.beforeDispatch; this.beforeDispatch = undefined; await hook();
+    }
     return super.setJSON(key, value, opts);
   }
 }
@@ -81,8 +89,11 @@ function delivery(event: string, data: any, secret = SECRET, ts = Math.floor(NOW
   return { raw, headers };
 }
 
-async function newOrder(d: Deps) {
-  const r = await createOrder(d, { product: 'plano', diagnosticId: 'dx-ensaio', answers, links: [], email: 'teste@example.com' });
+async function createTestOrder(d: Deps, purchaseChoice?: PurchaseChoice) {
+  return createOrder(d, { product: 'plano', diagnosticId: 'dx-ensaio', answers, links: [], email: 'teste@example.com', purchaseChoice });
+}
+async function newOrder(d: Deps, choice?: PurchaseChoice) {
+  const r = await createTestOrder(d, choice);
   expect(r.checkoutUrl).toContain('callback=rdt_');
   return r.order.id;
 }
@@ -207,24 +218,31 @@ describe('fila: a Cakto não reenvia 500/503', () => {
 describe('Purchase pelo servidor (só quando META_CAPI_PURCHASE=true)', () => {
   const ON = { META_CAPI_PURCHASE: 'true', META_CAPI_TOKEN: 'token-ficticio', META_TEST_EVENT_CODE: 'TEST123' };
 
-  it('um Purchase só, depois do pedido liberado, R$ 67,90 BRL, id purchase_<pedido Cakto>, sem nome, e-mail ou telefone', async () => {
-    const { d, f, meta } = deps(ON);
-    const ref = await newOrder(d);
+  it('um Purchase só após pagamento e consentimento explícito, R$ 67,90 BRL, ID opaco e sem nome, e-mail ou telefone', async () => {
+    const { d, f, meta, kv } = deps(ON);
+    const ref = await newOrder(d, GRANT);
     await send(d, f, delivery('purchase_approved', caktoOrder(ref)));
     await send(d, f, delivery('purchase_approved', caktoOrder(ref)));
     await reconcileCakto(d, f);
     expect(meta).toHaveLength(1);
     const ev = meta[0].body.data[0];
-    expect(ev).toMatchObject({ event_name: 'Purchase', event_id: 'purchase_pedido-cakto-ensaio-1', custom_data: { currency: 'BRL', value: 67.9 } });
+    expect(ev).toMatchObject({ event_name: 'Purchase', event_id: purchaseEventId(ref), event_source_url: 'https://diagnostico.relatoriorda.com.br/checkout', custom_data: { currency: 'BRL', value: 67.9 } });
     expect(meta[0].body.test_event_code).toBe('TEST123');
-    expect(Object.keys(ev.user_data).sort()).toEqual(['external_id', 'fbp']);
+    expect(Object.keys(ev.user_data).sort()).toEqual(['external_id', 'fbc', 'fbp']);
+    expect(ev.user_data.fbp).toBe(COOKIE_FBP);
+    expect(ev.user_data.fbc).toBe(COOKIE_FBC);
+    expect(ev.custom_data.order_id).toBeUndefined();
+    expect(JSON.stringify(meta[0].body)).not.toContain('pedido-cakto-ensaio-1');
+    expect(JSON.stringify(meta[0].body)).not.toContain('pay.cakto.com.br');
+    expect(JSON.stringify(meta[0].body)).not.toContain(ref);
+    expect(JSON.stringify((await kv.getJSON<InboxEntry>((await kv.list(inboxPrefix(d)))[0]))!.value)).not.toContain('fb.1.123.456');
     expect(JSON.stringify(meta[0].body)).not.toMatch(/Fulana|fulana@|11999999999/);
     expect(meta[0].url).toContain('/2018578222100683/events');
   });
 
-  it('recusado, Pix gerado, preço errado e reembolso não mandam Purchase', async () => {
+  it('recusado, Pix gerado, preço errado e reembolso não mandam Purchase mesmo com opt-in', async () => {
     const { d, f, meta } = deps(ON);
-    const ref = await newOrder(d);
+    const ref = await newOrder(d, GRANT);
     await send(d, f, delivery('purchase_refused', caktoOrder(ref)));
     await send(d, f, delivery('pix_gerado', caktoOrder(ref)));
     await send(d, f, delivery('purchase_approved', caktoOrder(ref, { id: 'p-errado', offer: { id: '4jcq93j', price: 1, currency: 'BRL' }, baseAmount: 1 })));
@@ -234,7 +252,7 @@ describe('Purchase pelo servidor (só quando META_CAPI_PURCHASE=true)', () => {
 
   it('Meta fora do ar: o Purchase fica pendente e o agendamento manda uma vez', async () => {
     const { d, f, meta, setMetaOk } = deps(ON);
-    const ref = await newOrder(d);
+    const ref = await newOrder(d, GRANT);
     setMetaOk(false);
     const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     await send(d, f, delivery('purchase_approved', caktoOrder(ref)));
@@ -245,14 +263,111 @@ describe('Purchase pelo servidor (só quando META_CAPI_PURCHASE=true)', () => {
     err.mockRestore();
     expect(meta.filter((m) => m.body.data[0].event_name === 'Purchase')).toHaveLength(3);
     // 2 tentativas recusadas pela Meta + 1 aceita; depois de aceito, nunca mais.
-    expect(meta.at(-1)!.body.data[0].event_id).toBe('purchase_pedido-cakto-ensaio-1');
+    expect(meta.at(-1)!.body.data[0].event_id).toBe(purchaseEventId(ref));
+    expect(new Set(meta.map((m) => m.body.data[0].event_time)).size).toBe(1);
+  });
+
+  it('ausência, recusa e pedidos antigos não impedem entrega paga nem enviam Purchase', async () => {
+    const { d, f, meta } = deps(ON);
+    for (const [i, choice] of [undefined, { version: 1, granted: false } as const].entries()) {
+      const ref = await newOrder(d, choice);
+      await send(d, f, delivery('purchase_approved', caktoOrder(ref, { id: 'deny-' + i })));
+      expect((await getOrder(d, ref))!.status).toBe('aguardando_informacoes');
+    }
+    d.cfg.meta.purchase = false;
+    const old = await newOrder(d, GRANT);
+    expect((await getOrder(d, old))!.purchaseConsent).toBeUndefined();
+    d.cfg.meta.purchase = true;
+    await send(d, f, delivery('purchase_approved', caktoOrder(old, { id: 'old' })));
+    expect((await getOrder(d, old))!.status).toBe('aguardando_informacoes');
+    expect(meta).toHaveLength(0);
+  });
+
+  it('revogação autenticada antes da compra apaga cookies e bloqueia Purchase sem interferir na entrega', async () => {
+    const { d, f, meta } = deps(ON);
+    const r = await createTestOrder(d, GRANT);
+    await expect(revokeOrderPurchaseConsent(d, r.order.id, 'token-errado')).rejects.toMatchObject({ code: 'nao_autorizado' });
+    expect((await getOrder(d, r.order.id))!.purchaseConsent?.state).toBe('granted');
+    expect(await revokeOrderPurchaseConsent(d, r.order.id, r.accessToken)).toBe('revoked');
+    expect(await revokeOrderPurchaseConsent(d, r.order.id, r.accessToken)).toBe('revoked');
+    expect((await getOrder(d, r.order.id))!.purchaseConsent).toEqual({ version: 1, state: 'revoked', updatedAt: new Date(NOW).toISOString() });
+    await send(d, f, delivery('purchase_approved', caktoOrder(r.order.id)));
+    expect((await getOrder(d, r.order.id))!.status).toBe('aguardando_informacoes');
+    expect(meta).toHaveLength(0);
+  });
+
+  it('corrida entre a reserva de envio e uma retirada confirmada não envia Purchase', async () => {
+    const { d, f, meta, kv } = deps(ON);
+    const r = await createTestOrder(d, GRANT);
+    kv.beforeDispatch = async () => { await revokeOrderPurchaseConsent(d, r.order.id, r.accessToken); };
+    await send(d, f, delivery('purchase_approved', caktoOrder(r.order.id)));
+    await reconcileCakto(d, f);
+    expect((await getOrder(d, r.order.id))!.purchaseConsent?.state).toBe('revoked');
+    expect(meta).toHaveLength(0);
+    const entry = (await kv.getJSON<InboxEntry>((await kv.list(inboxPrefix(d)))[0]))!.value;
+    expect(entry.purchase).toBe('suprimido');
+  });
+
+  it('retirada, reembolso ou desligamento antes do retry suprimem a fila sem reenvio', async () => {
+    for (const reason of ['withdraw', 'refund', 'switch-off']) {
+      const { d, f, meta, kv, setMetaOk } = deps(ON);
+      const r = await createTestOrder(d, GRANT);
+      setMetaOk(false);
+      const err = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        await send(d, f, delivery('purchase_approved', caktoOrder(r.order.id)));
+        expect(meta).toHaveLength(1);
+        if (reason === 'withdraw') await revokeOrderPurchaseConsent(d, r.order.id, r.accessToken);
+        else if (reason === 'refund') await send(d, f, delivery('refund', caktoOrder(r.order.id)));
+        else d.cfg.meta.purchase = false;
+        setMetaOk(true);
+        await reconcileCakto(d, f);
+        d.cfg.meta.purchase = true;
+        await reconcileCakto(d, f);
+        expect(meta).toHaveLength(1); // no new attempt after the block
+        const key = (await kv.list(inboxPrefix(d))).find((s) => s.endsWith('_purchase_approved'))!;
+        expect((await kv.getJSON<InboxEntry>(key))!.value.purchase).toBe('suprimido');
+      } finally { err.mockRestore(); }
+    }
+  });
+
+  it('compra aprovada enquanto a chave está desligada não ganha autorização retroativa', async () => {
+    const { d, f, meta } = deps(ON);
+    const ref = await newOrder(d, GRANT);
+    d.cfg.meta.purchase = false;
+    await send(d, f, delivery('purchase_approved', caktoOrder(ref)));
+    d.cfg.meta.purchase = true;
+    await send(d, f, delivery('purchase_approved', caktoOrder(ref)));
+    await reconcileCakto(d, f);
+    expect(meta).toHaveLength(0);
+  });
+
+  it('pedido grátis não adquire autorização nem Purchase', async () => {
+    const { d, f, meta } = deps({ ...ON, PAYWALL: 'off' });
+    const r = await createTestOrder(d, GRANT);
+    expect(r.order.purchaseConsent).toBeUndefined();
+    expect(r.checkoutUrl).toBeNull();
+    await send(d, f, delivery('purchase_approved', caktoOrder(r.order.id)));
+    expect(meta).toHaveLength(0);
+  });
+
+  it('somente cookies válidos do pedido autorizado, não campos do webhook ou corpo do navegador', () => {
+    const header = '_fbp=' + COOKIE_FBP + '; _fbc=' + COOKIE_FBC + '; email=private@example.com';
+    expect(parsePurchaseChoice({ version: 1, granted: true, useSiteCookies: true, fbp: 'body-cookie' }, header, NOW)).toEqual(GRANT);
+    expect(parsePurchaseChoice({ version: 1, granted: true, useSiteCookies: false }, header, NOW)).toEqual({ version: 1, granted: true });
+    expect(parsePurchaseChoice({ version: 1, granted: false, useSiteCookies: true }, header, NOW)).toEqual({ version: 1, granted: false });
+    expect(parsePurchaseChoice({ version: 0, granted: true }, header, NOW)).toBeUndefined();
+    expect(parsePurchaseChoice({ version: 1, granted: 'true' }, header, NOW)).toBeUndefined();
+    expect(parsePurchaseChoice({ version: 1, granted: true, useSiteCookies: true }, '_fbp=' + COOKIE_FBP + '; _fbp=' + COOKIE_FBP + '; _fbc=private@example.com', NOW)).toEqual({ version: 1, granted: true });
   });
 
   it('com a chave desligada (padrão), nunca manda Purchase', async () => {
     expect(loadConfig(ENV).meta.purchase).toBe(false);
-    const p = purchasePayload({ id: 'x', offerId: '4jcq93j', offerPrice: 67.9 }, 6790, Math.floor(NOW / 1000));
-    expect(p.data[0].event_id).toBe('purchase_x');
+    const p = purchasePayload({ orderId: 'x', paidAt: new Date(NOW).toISOString(), publicBaseUrl: 'https://diagnostico.relatoriorda.com.br/?email=example' }, 6790, Math.floor(NOW / 1000))!;
+    expect(p.data[0].event_id).toBe(purchaseEventId('x'));
     expect(p.data[0].custom_data.value).toBe(67.9);
+    expect(p.data[0].event_source_url).toBe('https://diagnostico.relatoriorda.com.br/checkout');
+    expect(purchasePayload({ orderId: 'x', paidAt: new Date(NOW - 8 * 86400_000).toISOString(), publicBaseUrl: 'https://diagnostico.relatoriorda.com.br' }, 6790, Math.floor(NOW / 1000))).toBeNull();
   });
 });
 
@@ -343,14 +458,14 @@ describe('pedido preso à transação da Cakto', () => {
 
   it('segunda aprovação de outra transação não troca o vínculo nem manda outro Purchase', async () => {
     const { d, f, meta } = deps({ META_CAPI_PURCHASE: 'true', META_CAPI_TOKEN: 'token-ficticio' });
-    const ref = await newOrder(d);
+    const ref = await newOrder(d, GRANT);
     await send(d, f, delivery('purchase_approved', caktoOrder(ref, { id: 'tx-1' })));
     await send(d, f, delivery('purchase_approved', caktoOrder(ref, { id: 'tx-2' })));
     const o = (await getOrder(d, ref))!;
     expect(o.payment!.txId).toBe('tx-1');
     expect(o.history.some((h) => /Outra transação aprovada \(tx-2\)/.test(h.note ?? ''))).toBe(true);
     expect(meta).toHaveLength(1);
-    expect(meta[0].body.data[0].event_id).toBe('purchase_tx-1');
+    expect(meta[0].body.data[0].event_id).toBe(purchaseEventId(ref));
   });
 
   it('reembolso chegou antes da aprovação (fora de ordem): a aprovação dessa transação não libera', async () => {

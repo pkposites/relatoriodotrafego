@@ -11,6 +11,7 @@ import { buildPlanDocument } from '../../../src/pdf/planDocument';
 import { businessLabel } from '../../../src/lib/planBuilder';
 import type { ServerConfig } from './config';
 import type { PaymentEvent } from './payment';
+import { PURCHASE_CONSENT_VERSION, recordPurchaseChoice, type PurchaseChoice, type PurchaseConsent } from './purchaseConsent';
 import type { KV } from './store';
 
 export type OrderStatus = 'aguardando_pagamento' | 'aguardando_informacoes' | 'gerando' | 'concluido' | 'falha';
@@ -38,7 +39,10 @@ export interface Order {
   /** Último desfecho de pagamento que a tela precisa explicar (recusa ou reembolso). */
   outcome?: 'recusado' | 'reembolsado';
   /** Transação do provedor que liberou o pedido. Só ela pode reembolsar ou estornar o pedido. */
-  payment?: { txId: string; at: string; amountCents: number };
+  payment?: { txId: string; at: string; amountCents: number; purchaseAuthorizedAtApproval?: boolean };
+  /** Separate optional advertising choice; absent/old orders are not authorized. */
+  purchaseConsent?: PurchaseConsent;
+  purchaseDispatchCheckedAt?: string;
   /** Transações reembolsadas antes de qualquer liberação (aviso fora de ordem): nunca liberam depois. */
   refundedTx?: string[];
 }
@@ -168,7 +172,7 @@ export async function reserveFreeAccess(d: Deps, email: string, ip: string) {
 
 const MAX_PAYLOAD = 60_000;
 
-export async function createOrder(d: Deps, input: { product: Product; diagnosticId: string; answers: Answers; links: LinkEvidence[]; email: string; clientIp?: string }) {
+export async function createOrder(d: Deps, input: { product: Product; diagnosticId: string; answers: Answers; links: LinkEvidence[]; email: string; clientIp?: string; purchaseChoice?: PurchaseChoice }) {
   if (!['plano', 'especialista'].includes(input.product)) throw new OrderError('dados_invalidos', 'Produto inválido.');
   if (!input.answers || !isComplete(input.answers)) throw new OrderError('dados_invalidos', 'Diagnóstico incompleto.');
   if (JSON.stringify(input.answers).length > MAX_PAYLOAD) throw new OrderError('dados_invalidos', 'Respostas grandes demais.');
@@ -191,6 +195,9 @@ export async function createOrder(d: Deps, input: { product: Product; diagnostic
     updatedAt: t.toISOString(),
     status: free ? 'aguardando_informacoes' : 'aguardando_pagamento',
     access: free ? 'gratuito' : 'pago',
+    // The candidate switch must be active when the explicit choice is recorded.
+    // Free orders, other products/providers, and old orders never acquire a grant.
+    purchaseConsent: !free && input.product === 'plano' && d.cfg.payment.provider === 'cakto' && d.cfg.meta.purchase ? recordPurchaseChoice(input.purchaseChoice, t) : undefined,
     tokenHash: sha(token),
     expectedCents: d.cfg.payment.expectedCents[input.product],
     diagnostic: { id: String(input.diagnosticId).slice(0, 80), answers: input.answers, links },
@@ -243,7 +250,11 @@ export async function handlePayment(d: Deps, ev: PaymentEvent): Promise<{ result
       if (o.status === 'aguardando_pagamento' && !o.payment) {
         delete o.outcome;
         delete o.message;
-        if (ev.txId) o.payment = { txId: ev.txId, at: t.toISOString(), amountCents: ev.amountCents };
+        if (ev.txId) o.payment = {
+          txId: ev.txId, at: t.toISOString(), amountCents: ev.amountCents,
+          purchaseAuthorizedAtApproval: d.cfg.meta.purchase && d.cfg.payment.provider === 'cakto' &&
+            o.product === 'plano' && o.access === 'pago' && o.purchaseConsent?.version === PURCHASE_CONSENT_VERSION && o.purchaseConsent.state === 'granted',
+        };
         released = true;
         return setStatus(o, 'aguardando_informacoes', t, 'Pagamento confirmado pelo provedor.');
       }
@@ -276,6 +287,50 @@ export async function handlePayment(d: Deps, ev: PaymentEvent): Promise<{ result
   });
   await mark();
   return updated ? { result: 'atualizado', order: updated, released } : { result: 'sem_mudanca' };
+}
+
+/* ----------------------------- consentimento opcional da compra ----------------------------- */
+
+/** Revoke once using the existing private order token; never re-grant on an existing order. */
+export async function revokeOrderPurchaseConsent(d: Deps, id: string, token: string): Promise<'denied' | 'revoked'> {
+  const result = await updateOrder(d, id, (o) => {
+    authorize(o, token);
+    if (!o.purchaseConsent || o.purchaseConsent.state !== 'granted') return null;
+    // Drop optional cookie identifiers immediately from the order.
+    o.purchaseConsent = { version: PURCHASE_CONSENT_VERSION, state: 'revoked', updatedAt: now(d).toISOString() };
+    return o;
+  });
+  if (result) return 'revoked';
+  const current = await getOrder(d, id);
+  if (!current) throw new OrderError('nao_encontrado', 'Pedido não encontrado.');
+  authorize(current, token);
+  return current.purchaseConsent?.state === 'revoked' ? 'revoked' : 'denied';
+}
+
+/** Check actual paid transaction and the latest explicit grant, never the webhook's customer data. */
+export function canEmitPurchase(d: Deps, o: Order | null, txId: string | undefined): o is Order & { purchaseConsent: PurchaseConsent; payment: NonNullable<Order['payment']> } {
+  return !!(d.cfg.meta.purchase && d.cfg.payment.provider === 'cakto' && txId && o &&
+    o.product === 'plano' && o.access === 'pago' && o.payment?.txId === txId &&
+    o.payment.amountCents === o.expectedCents && o.payment.purchaseAuthorizedAtApproval === true &&
+    o.purchaseConsent?.version === PURCHASE_CONSENT_VERSION && o.purchaseConsent.state === 'granted' &&
+    !o.refundedTx?.includes(txId) && o.outcome !== 'reembolsado' &&
+    ['aguardando_informacoes', 'gerando', 'concluido'].includes(o.status));
+}
+
+/** Serialize current grant/refund with the start of a dispatch using the order ETag.
+ * A withdrawal that wins this CAS suppresses dispatch. A second read immediately
+ * before network I/O checks changes after the claim. An already in-flight HTTP
+ * request cannot be recalled by a later revocation.
+ */
+export async function claimPurchaseDispatch(d: Deps, id: string, txId: string | undefined) {
+  const updated = await updateOrder(d, id, (o) => {
+    if (!canEmitPurchase(d, o, txId)) return null;
+    o.purchaseDispatchCheckedAt = now(d).toISOString();
+    return o;
+  });
+  if (!updated) return null;
+  const current = await getOrder(d, id);
+  return canEmitPurchase(d, current, txId) ? current : null;
 }
 
 /* ------------------------------ aprofundamento ------------------------------ */
@@ -407,7 +462,7 @@ export function statusView(d: Deps, o: Order) {
   // A retry uses the same callback/order, but each new explicit refusal grants
   // at most one additional checkout opening in the browser.
   const refusals = o.history.filter((h) => h.note === 'Pagamento recusado.').length;
-  const view: { status: OrderStatus; message?: string; downloadUrl?: string; outcome?: Order['outcome']; refusals: number } = { status: o.status, message: o.message, outcome: o.outcome, refusals };
+  const view: { status: OrderStatus; message?: string; downloadUrl?: string; outcome?: Order['outcome']; refusals: number; purchaseConsent?: PurchaseConsent['state'] } = { status: o.status, message: o.message, outcome: o.outcome, refusals, purchaseConsent: o.purchaseConsent?.state };
   if (o.status === 'concluido' && o.pdfKey) {
     const exp = Math.floor(now(d).getTime() / 1000) + 24 * 3600;
     view.downloadUrl = `/.netlify/functions/download?id=${encodeURIComponent(o.id)}&exp=${exp}&sig=${signDownload(d.cfg.downloadSecret, o.id, exp)}`;

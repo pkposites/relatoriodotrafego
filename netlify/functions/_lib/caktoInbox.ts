@@ -1,6 +1,6 @@
 import { purchasePayload, sendCapi, type Fetch } from './capi';
 import { translateCakto, verifyCakto, type CaktoOrderSlim } from './cakto';
-import { getOrder, handlePayment, type Deps } from './orders';
+import { canEmitPurchase, claimPurchaseDispatch, getOrder, handlePayment, type Deps } from './orders';
 import type { PaymentEvent } from './payment';
 
 /**
@@ -22,7 +22,7 @@ export interface InboxEntry {
   result?: string;
   lastError?: string;
   /** Purchase pelo servidor: só existe quando META_CAPI_PURCHASE=true e o pedido foi liberado agora. */
-  purchase?: 'pendente' | 'enviando' | 'enviado' | 'desistiu';
+  purchase?: 'pendente' | 'enviando' | 'enviado' | 'desistiu' | 'suprimido';
   purchaseAttempts?: number;
   history: { at: string; note: string }[];
 }
@@ -48,10 +48,16 @@ export async function processEntry(d: Deps, k: string, f: Fetch): Promise<InboxE
       const r = await handlePayment(d, e.event);
       // Só a aprovação que liberou o pedido AGORA, com valor conferido e transação presa ao pedido.
       const approved = e.event.type === 'pago' && r.released === true;
+      // An eligible transaction marker is recorded atomically at the original payment
+      // confirmation, not retroactively. A queue write failure can safely recover it.
+      // Do not mark the inbox done until this read has succeeded.
+      if (e.event.type === 'pago' && e.event.txId) {
+        const paid = r.order ?? await getOrder(d, e.event.orderRef);
+        if (canEmitPurchase(d, paid, e.event.txId)) e.purchase = 'pendente';
+      }
       e.status = 'feito';
       e.result = r.result;
       e.history.push({ at: t, note: `aplicado: ${r.result}${approved ? ' (pedido liberado)' : ''}` });
-      if (approved && d.cfg.meta.purchase) e.purchase = 'pendente';
     } catch (err) {
       e.attempts += 1;
       e.lastError = err instanceof Error ? err.message.slice(0, 200) : 'erro';
@@ -65,6 +71,13 @@ export async function processEntry(d: Deps, k: string, f: Fetch): Promise<InboxE
     cur = (await d.kv.getJSON<InboxEntry>(k))!;
     e = structuredClone(cur.value);
   }
+  if (!d.cfg.meta.purchase && (e.purchase === 'pendente' || e.purchase === 'enviando')) {
+    // Switch off is fail-closed even for previously queued events; never backfill them.
+    e.purchase = 'suprimido';
+    e.history.push({ at: now(d).toISOString(), note: 'Purchase: chave desligada' });
+    await save(d, k, cur.etag, e);
+    return e;
+  }
   if (e.purchase === 'pendente' || (e.purchase === 'enviando' && e.history.at(-1) && Date.parse(e.history.at(-1)!.at) < now(d).getTime() - 10 * 60_000)) {
     // Reserva o envio antes de mandar, para duas execuções não mandarem juntas (a Meta ainda deduplica pelo id).
     e.purchase = 'enviando';
@@ -72,8 +85,25 @@ export async function processEntry(d: Deps, k: string, f: Fetch): Promise<InboxE
     if (!(await save(d, k, cur.etag, e))) return (await d.kv.getJSON<InboxEntry>(k))?.value ?? null;
     cur = (await d.kv.getJSON<InboxEntry>(k))!;
     e = structuredClone(cur.value);
-    const order = await getOrder(d, e.event.orderRef);
-    const ok = !!order && (await sendCapi(f, d.cfg.meta, purchasePayload(e.order, order.expectedCents, Math.floor(now(d).getTime() / 1000), d.cfg.meta.testEventCode || undefined)));
+    const order = await claimPurchaseDispatch(d, e.event.orderRef, e.event.txId);
+    if (!order) {
+      e.purchase = 'suprimido';
+      e.history.push({ at: now(d).toISOString(), note: 'Purchase: sem autorização vigente ou pagamento elegível' });
+      await save(d, k, cur.etag, e);
+      return e;
+    }
+    const nowS = Math.floor(now(d).getTime() / 1000);
+    const providerPaidAt = e.order.paidAt ? Date.parse(e.order.paidAt) : NaN;
+    const paidAt = Number.isFinite(providerPaidAt) && providerPaidAt <= nowS * 1000 && providerPaidAt >= Date.parse(order.createdAt) ? e.order.paidAt! : order.payment.at;
+    const payload = purchasePayload({ orderId: order.id, paidAt, publicBaseUrl: d.cfg.publicBaseUrl, fbp: order.purchaseConsent.fbp, fbc: order.purchaseConsent.fbc }, order.payment.amountCents, nowS, d.cfg.meta.testEventCode || undefined);
+    if (!payload) {
+      e.purchase = 'suprimido';
+      e.history.push({ at: now(d).toISOString(), note: 'Purchase: data ou origem não elegível' });
+      await save(d, k, cur.etag, e);
+      return e;
+    }
+    // The only external send; grant and refund were rechecked after the CAS.
+    const ok = await sendCapi(f, d.cfg.meta, payload);
     e.purchaseAttempts = (e.purchaseAttempts ?? 0) + 1;
     e.purchase = ok ? 'enviado' : e.purchaseAttempts >= MAX_ATTEMPTS ? 'desistiu' : 'pendente';
     e.history.push({ at: now(d).toISOString(), note: `Purchase: ${e.purchase}` });
