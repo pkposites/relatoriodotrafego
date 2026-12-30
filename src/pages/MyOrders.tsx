@@ -23,7 +23,7 @@ export default function MyOrders() {
               <p className="font-bold">{order.product === 'especialista' ? 'Diagnóstico com Especialista' : 'Plano de Ação do Tráfego'}</p>
               <p className="mt-1 text-sm text-ink-soft">{new Date(order.createdAt).toLocaleDateString('pt-BR')} · Pedido {order.id}</p>
             </div>
-            <Link className="font-semibold text-brand hover:underline" to={'/pedido/' + encodeURIComponent(order.id)}>Acompanhar pedido</Link>
+            <Link className="inline-flex min-h-11 items-center justify-center rounded-xl bg-brand px-4 font-semibold text-white" to={'/pedido/' + encodeURIComponent(order.id)}>{order.status === 'concluido' ? 'Ver meu PDF' : order.status === 'aguardando_informacoes' ? 'Completar meu plano' : 'Acompanhar pedido'}</Link>
           </Card>
         ))}
       </div>

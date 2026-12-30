@@ -8,11 +8,12 @@ import { IS_DEMO } from '../config/env';
 function Header() {
   const { pathname } = useLocation();
   const inQuiz = pathname === '/diagnostico';
+  const inOrder = pathname.startsWith('/pedido/') || pathname === '/checkout' || pathname === '/meus-pedidos';
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-white/90 backdrop-blur supports-[backdrop-filter]:bg-white/80">
-      <div className="mx-auto flex h-16 max-w-6xl items-center justify-between gap-3 px-4 sm:px-6">
+      <div className="mx-auto flex h-14 max-w-6xl sm:h-16 items-center justify-between gap-3 px-4 sm:px-6">
         <Link to="/" aria-label="Relatório do Tráfego — início" className="rounded-lg">
-          <Logo compact={inQuiz} />
+          <Logo compact={inQuiz || inOrder} />
         </Link>
         <nav className="flex items-center gap-1 sm:gap-2" aria-label="Principal">
           {!inQuiz && (
@@ -28,6 +29,8 @@ function Header() {
           {!inQuiz && <NavLink to="/meus-pedidos" className="hidden rounded-lg px-3 py-2 text-sm font-semibold text-ink-soft hover:text-ink sm:inline-block">Meus pedidos</NavLink>}
           {inQuiz ? (
             <span className="chip bg-brand-50 text-brand-700">Diagnóstico online</span>
+          ) : inOrder ? (
+            <Link to="/meus-pedidos" className="rounded-lg px-3 py-3 text-sm font-semibold text-brand hover:underline sm:hidden">Meus pedidos</Link>
           ) : (
             <Link to="/diagnostico" className={btnClass('primary', 'md', 'h-10 px-3.5 text-sm')}>
               Começar diagnóstico
@@ -35,7 +38,7 @@ function Header() {
           )}
         </nav>
       </div>
-      {!inQuiz && <div className="border-t border-line py-1.5 text-center sm:hidden"><Link to="/meus-pedidos" className="text-xs font-semibold text-brand hover:underline">Meus pedidos</Link></div>}
+      {!inQuiz && !inOrder && <div className="border-t border-line py-1.5 text-center sm:hidden"><Link to="/meus-pedidos" className="text-xs font-semibold text-brand hover:underline">Meus pedidos</Link></div>}
     </header>
   );
 }

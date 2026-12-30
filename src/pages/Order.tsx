@@ -18,8 +18,8 @@ import { downloadPdf } from '../pdf/renderBrowser';
 
 const STATUS_TEXT: Record<LocalOrder['status'], string> = {
   aguardando_pagamento: 'Aguardando confirmação do pagamento',
-  aguardando_informacoes: IS_FREE ? 'Plano liberado — falta escolher como gerar' : 'Pagamento confirmado — falta escolher como gerar',
-  gerando: 'Gerando e conferindo seu plano',
+  aguardando_informacoes: 'Pagamento confirmado',
+  gerando: 'Preparando seu PDF',
   concluido: 'Plano pronto',
   falha: 'Não foi possível gerar o plano',
 };
@@ -31,6 +31,10 @@ export default function Order() {
   const [outcome, setOutcome] = useState<'recusado' | 'reembolsado'>();
   const [downloadUrl, setDownloadUrl] = useState<string>();
   const [serverChecked, setServerChecked] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  useEffect(() => {
+    if (order?.status === 'gerando' || order?.status === 'concluido') window.scrollTo(0, 0);
+  }, [order?.status]);
   const [refusals, setRefusals] = useState(-1);
   const [revoking, setRevoking] = useState(false);
   const [consentError, setConsentError] = useState<string>();
@@ -61,7 +65,7 @@ export default function Order() {
         setServerChecked(true);
         setRefusals(s.refusals);
         setDownloadUrl(s.downloadUrl);
-        if (!['concluido', 'falha'].includes(s.status)) window.setTimeout(poll, 5000);
+        if (s.status !== 'falha' && (s.status !== 'concluido' || !s.downloadUrl)) window.setTimeout(poll, 5000);
       } catch {
         if (!stop) { setServerChecked(false); window.setTimeout(poll, 10000); }
       }
@@ -97,11 +101,13 @@ export default function Order() {
   }
 
   const submitDeepening = async (deepening: Answers, metrics?: MetricsInput) => {
+    if (submitting) return;
+    setSubmitting(true);
     track('aprofundamento_concluido', { mode: Object.keys(deepening).length || metrics ? 'com_contexto' : 'sem_contexto' });
     if (order.environment === 'demo') {
       update({ deepening, metrics, status: 'gerando' });
       // Demonstração: geração determinística local, sem IA. Pequena pausa só para a transição de estado.
-      window.setTimeout(() => update({ status: 'concluido' }), 600);
+      window.setTimeout(() => { update({ status: 'concluido' }); setSubmitting(false); }, 600);
       return;
     }
     try {
@@ -109,10 +115,13 @@ export default function Order() {
       update({ status: 'gerando' });
     } catch (e) {
       setServerMsg(e instanceof Error ? e.message : 'Erro ao enviar as informações.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
   const isSpecialist = order.product === 'especialista';
+  const isFreeOrder = order.access === 'gratuito' || (!order.access && IS_FREE && !isSpecialist);
   const checkoutUrl = safeCheckoutUrl(order.checkoutUrl, order.id, order.accessToken);
   const canPay = serverChecked && canOpenPayment(order.status, outcome, serverMsg);
   const freshAttempt = canStartCheckout(order, refusals);
@@ -146,7 +155,7 @@ export default function Order() {
     ) : null;
 
   return (
-    <div className="mx-auto max-w-4xl px-4 pt-8 sm:px-6 sm:pt-12">
+    <div className="mx-auto max-w-3xl px-4 pt-4 sm:px-6 sm:pt-8">
       {order.environment === 'demo' && (
         <div className="mb-6 flex items-start gap-3 rounded-2xl border-2 border-dashed border-warn bg-warn-50 p-4 text-sm text-warn-700" role="note">
           <FlaskConical className="h-5 w-5 shrink-0" aria-hidden />
@@ -156,32 +165,24 @@ export default function Order() {
         </div>
       )}
       <p className="text-xs font-bold uppercase tracking-wider text-brand">Pedido {order.id}</p>
-      <h1 className="mt-1 text-3xl font-extrabold tracking-tight">{isSpecialist ? 'Diagnóstico com Especialista' : 'Plano de Ação do Tráfego'}</h1>
+      <h1 className="mt-1 text-2xl font-extrabold tracking-tight sm:text-3xl">{isSpecialist ? 'Diagnóstico com Especialista' : 'Plano de Ação do Tráfego'}</h1>
       <p className="mt-2 flex items-center gap-2 font-semibold" role="status">
         {order.status === 'gerando' && <Loader2 className="h-4 w-4 animate-spin text-brand" aria-hidden />}
-        {order.status === 'concluido' && <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden />}
+        {['aguardando_informacoes', 'concluido'].includes(order.status) && <CheckCircle2 className="h-4 w-4 text-ok" aria-hidden />}
         {(order.status === 'falha' || outcome === 'recusado') && <AlertTriangle className="h-4 w-4 text-bad" aria-hidden />}
-        {outcome === 'reembolsado' ? 'Pedido reembolsado' : refusal ? 'Pagamento não aprovado' : STATUS_TEXT[order.status]}
+        {outcome === 'reembolsado' ? 'Pedido reembolsado' : refusal ? 'Pagamento não aprovado' : order.status === 'aguardando_informacoes' && isFreeOrder ? 'Plano liberado' : STATUS_TEXT[order.status]}
       </p>
       {serverMsg && outcome !== 'reembolsado' && !(outcome === 'recusado' && !freshAttempt && canPay) && <p className="mt-1 text-sm text-ink-soft">{serverMsg}</p>}
-      <p className="mt-3 text-sm text-ink-soft">Você pode voltar pela seção <Link to="/meus-pedidos" className="font-semibold text-brand hover:underline">Meus pedidos</Link> neste navegador. Mantenha os dados do site salvos.{' '}Suporte: <SupportLink />.</p>
+      {order.status !== 'falha' && !isSpecialist && (
+        <ol aria-label="Etapas do pedido" className="mt-3 grid grid-cols-3 gap-2 text-xs">
+          {[isFreeOrder ? 'Acesso' : 'Pagamento', 'Seu plano', 'PDF'].map((label, index) => {
+            const stage = order.status === 'aguardando_pagamento' ? 0 : order.status === 'concluido' ? 2 : 1;
+            return <li key={label} aria-current={stage === index ? 'step' : undefined} className={`rounded-lg border p-2 text-center font-semibold ${index <= stage ? 'border-brand bg-brand-50 text-brand-700' : 'border-line text-ink-soft'}`}>{index < stage ? '✓' : index + 1}. {label}</li>;
+          })}
+        </ol>
+      )}
 
-      <div className="mt-6 space-y-6">
-        {order.environment !== 'demo' && order.purchaseConsent && <Card className="p-5 text-sm text-ink-soft">
-          <p className="font-bold text-ink">Autorização opcional de medição desta compra</p>
-          <p className="mt-1">{order.purchaseConsent === 'granted' ? withdrawalPending ? 'Retirada aguardando confirmação do servidor. O pagamento poderá ser iniciado sem medição após a confirmação da retirada.' : 'Autorizada. Pode ser retirada sem alterar seu pedido ou acesso.' : order.purchaseConsent === 'revoked' ? 'Retirada registrada no servidor. Eventos já enviados antes da retirada não podem ser recolhidos automaticamente.' : 'Não autorizada. Isso não altera seu pedido ou acesso.'}</p>
-          {order.purchaseConsent === 'granted' && <Button variant="secondary" className="mt-3" disabled={revoking} onClick={async () => {
-            setRevoking(true);
-            setConsentError(undefined);
-            try {
-              const state = await revokePurchaseForOrder(order);
-              update({ purchaseConsent: state, purchaseRevocationPending: false });
-            } catch {
-              setConsentError('Não foi possível confirmar a retirada. Tente novamente ou contate o suporte. A opção não é obrigatória para comprar.');
-            } finally { setRevoking(false); }
-          }}>{revoking ? 'Confirmando retirada...' : 'Retirar autorização de medição'}</Button>}
-          {consentError && <p role="alert" className="mt-2 text-bad-700">{consentError}</p>}
-        </Card>}
+      <div className="mt-4 space-y-4">
         {order.status === 'aguardando_pagamento' && refusal && (
           <Card className="border-bad p-6">
             <p className="font-bold">O pagamento não foi aprovado e nada foi cobrado.</p>
@@ -219,11 +220,17 @@ export default function Order() {
               <p>Na versão real, o próximo passo é o contato de Robson pelo WhatsApp para combinar o envio dos materiais. Nesta demonstração, nenhuma mensagem é enviada.</p>
             </Card>
           ) : (
-            <Deepening answers={order.answers} onSubmit={submitDeepening} />
+            <Deepening answers={order.answers} onSubmit={submitDeepening} busy={submitting} />
           ))}
 
         {order.status === 'gerando' && (
-          <Card className="p-6 text-ink-soft">Estamos montando e conferindo o plano. Esta página atualiza sozinha; você pode fechar e voltar pelo link de acesso.</Card>
+          <Card className="p-6 text-center">
+            <Loader2 className="mx-auto h-9 w-9 animate-spin text-brand" aria-hidden />
+            <h2 className="mt-4 text-xl font-bold">Estamos preparando seu PDF</h2>
+            <p className="mt-2 text-sm text-ink-soft">Seu pedido foi recebido. Vamos montar e conferir o arquivo antes de liberar o download.</p>
+            <p className="mt-3 text-sm text-ink-soft">Em processamento. O tempo pode variar.</p>
+            <p className="mt-2 text-xs text-ink-soft">Você pode sair desta tela e voltar em Meus pedidos, neste navegador. Não é necessário pagar novamente.</p>
+          </Card>
         )}
 
         {order.status === 'falha' && outcome === 'reembolsado' && (
@@ -240,15 +247,18 @@ export default function Order() {
           </Card>
         )}
 
+        {order.status === 'concluido' && !built && !(serverChecked && downloadUrl) && outcome !== 'reembolsado' && (
+          <Card className="p-5 text-sm text-ink-soft">Verificando o acesso seguro ao PDF. Se o botão não aparecer, volte pelo mesmo navegador ou fale com o <SupportLink />.</Card>
+        )}
         {order.status === 'concluido' && outcome !== 'reembolsado' && (built || (serverChecked && downloadUrl)) && (
           <>
-            <Card className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center sm:justify-between">
+            <Card className="border-brand p-5 text-center sm:p-8">
               <div>
-                <p className="font-bold">Seu plano está pronto.</p>
-                <p className="text-sm text-ink-soft">{built ? 'PDF gerado agora no seu navegador (demonstração).' : 'O link de download é pessoal e expira.'}</p>
+                <CheckCircle2 className="mx-auto mb-3 h-10 w-10 text-ok" aria-hidden /><h2 className="text-2xl font-bold">Seu PDF está pronto!</h2>
+                <p className="text-sm text-ink-soft">{built ? 'PDF gerado agora no seu navegador (demonstração).' : 'Baixe e guarde uma cópia do seu plano. O link é pessoal e expira.'}</p>
               </div>
               {built ? (
-                <Button
+                <Button size="lg" className="mt-5 w-full max-w-md"
                   onClick={async () => {
                     track('download', { mode: 'demo' });
                     await downloadPdf(
@@ -257,14 +267,36 @@ export default function Order() {
                     );
                   }}
                 >
-                  <Download className="h-4 w-4" aria-hidden /> Baixar PDF
+                  <Download className="h-4 w-4" aria-hidden /> Baixar meu PDF
                 </Button>
               ) : (
-                <a className="inline-flex h-11 items-center gap-2 rounded-xl bg-brand px-4 font-semibold text-white" href={downloadUrl} onClick={() => track('download', { mode: 'producao' })}>
-                  <Download className="h-4 w-4" aria-hidden /> Baixar PDF
+                <a className="mt-5 inline-flex min-h-[52px] w-full max-w-md items-center justify-center gap-2 rounded-xl bg-brand px-4 font-semibold text-white" href={downloadUrl} onClick={() => track('download', { mode: 'producao' })}>
+                  <Download className="h-4 w-4" aria-hidden /> Baixar meu PDF
                 </a>
               )}
+              <Link to="/meus-pedidos" className="mt-4 block text-sm font-semibold text-brand hover:underline">Meus pedidos</Link>
+              <p className="mt-2 text-sm text-ink-soft">Precisa de ajuda? <SupportLink /></p>
             </Card>
+          </>
+        )}
+        {order.status === 'concluido' && (built || (serverChecked && downloadUrl)) ? <p className="text-sm text-ink-soft">Guarde seu PDF e mantenha os dados deste navegador salvos para recuperar o pedido.</p> : <p className="mt-3 text-sm text-ink-soft">Você pode voltar pela seção <Link to="/meus-pedidos" className="font-semibold text-brand hover:underline">Meus pedidos</Link> neste navegador. Mantenha os dados do site salvos.{' '}Suporte: <SupportLink />.</p>}
+        {order.environment !== 'demo' && order.purchaseConsent && <div className="border-t border-line pt-4 text-sm leading-relaxed text-ink-soft">
+          <p className="font-semibold text-ink">Autorização opcional de medição desta compra</p>
+          <p className="mt-1">{order.purchaseConsent === 'granted' ? withdrawalPending ? 'Retirada aguardando confirmação do servidor. O pagamento poderá ser iniciado sem medição após a confirmação da retirada.' : 'Autorizada. Pode ser retirada sem alterar seu pedido ou acesso.' : order.purchaseConsent === 'revoked' ? 'Retirada registrada no servidor. Eventos já enviados antes da retirada não podem ser recolhidos automaticamente.' : 'Não autorizada. Isso não altera seu pedido ou acesso.'}</p>
+          {order.purchaseConsent === 'granted' && <Button variant="ghost" className="mt-1 h-auto min-h-11 px-1 text-sm" disabled={revoking} onClick={async () => {
+            setRevoking(true);
+            setConsentError(undefined);
+            try {
+              const state = await revokePurchaseForOrder(order);
+              update({ purchaseConsent: state, purchaseRevocationPending: false });
+            } catch {
+              setConsentError('Não foi possível confirmar a retirada. Tente novamente ou contate o suporte. A opção não é obrigatória para comprar.');
+            } finally { setRevoking(false); }
+          }}>{revoking ? 'Confirmando retirada...' : 'Retirar autorização de medição'}</Button>}
+          {consentError && <p role="alert" className="mt-2 text-bad-700">{consentError}</p>}
+        </div>}
+        {order.status === 'concluido' && outcome !== 'reembolsado' && (built || (serverChecked && downloadUrl)) && (
+          <>
             {built && <PlanView plan={built.plan} />}
             <Feedback order={order} onSave={(feedback) => update({ feedback })} />
             <p className="text-sm text-ink-soft">

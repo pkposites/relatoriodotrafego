@@ -26,7 +26,7 @@ interface Row { raw: string; precision: MetricPrecision; source?: MetricSource }
  * Fase B — aprofundamento opcional, em blocos curtos e adaptativos.
  * Nada é obrigatório: "não sei" vira tarefa de levantamento no plano.
  */
-export function Deepening({ answers, onSubmit }: { answers: Answers; onSubmit: (deepening: Answers, metrics: MetricsInput | undefined) => void }) {
+export function Deepening({ answers, onSubmit, busy = false }: { answers: Answers; busy?: boolean; onSubmit: (deepening: Answers, metrics: MetricsInput | undefined) => void }) {
   const [mode, setMode] = useState<'escolha' | 'formulario'>('escolha');
   const [extra, setExtra] = useState<Answers>({});
   const [period, setPeriod] = useState({ start: '', end: '' });
@@ -60,18 +60,11 @@ export function Deepening({ answers, onSubmit }: { answers: Answers; onSubmit: (
   if (mode === 'escolha') {
     return (
       <Card className="p-5 sm:p-6">
-        <h2 className="text-xl font-bold">Como quer gerar seu plano?</h2>
-        <p className="mt-1 text-sm text-ink-soft">Já temos suas respostas do diagnóstico. Um aprofundamento curto melhora a personalização, mas é opcional.</p>
-        <div className="mt-4 grid gap-3 sm:grid-cols-2">
-          <button type="button" onClick={() => onSubmit({}, undefined)} className="rounded-xl border border-line p-4 text-left hover:border-brand focus-visible:ring-2">
-            <p className="font-bold">Gerar com o que já informei</p>
-            <p className="mt-1 text-sm text-ink-soft">O plano usa suas respostas. O que faltar vira tarefa de levantamento.</p>
-          </button>
-          <button type="button" onClick={() => setMode('formulario')} className="rounded-xl border-2 border-brand bg-brand-50/50 p-4 text-left focus-visible:ring-2">
-            <p className="font-bold text-brand-700">Adicionar contexto para melhorar meu plano</p>
-            <p className="mt-1 text-sm text-ink-soft">Blocos curtos sobre oferta, números, atendimento e execução. Pule o que não souber.</p>
-          </button>
-        </div>
+        <h2 className="text-xl font-bold">Complete seu plano</h2>
+        <p className="mt-2 text-sm text-ink-soft">Suas respostas já estão salvas. Você pode gerar seu PDF agora ou adicionar informações para personalizá-lo ainda mais.</p>
+        <Button size="lg" className="mt-5 w-full" disabled={busy} onClick={() => onSubmit({}, undefined)}>{busy ? 'Enviando...' : 'Gerar meu PDF'}</Button>
+        <Button variant="secondary" className="mt-3 w-full h-auto min-h-11 py-2" disabled={busy} onClick={() => setMode('formulario')}>Adicionar informações (opcional)</Button>
+        <p className="mt-3 text-xs text-ink-soft">Não sabe os números? Tudo bem. O plano indica o que precisa ser levantado.</p>
       </Card>
     );
   }
@@ -81,15 +74,21 @@ export function Deepening({ answers, onSubmit }: { answers: Answers; onSubmit: (
       className="space-y-5"
       onSubmit={(e) => {
         e.preventDefault();
-        if (invalid.length) return;
+        if (busy || invalid.length) return;
         onSubmit(extra, metrics);
       }}
       noValidate
     >
+      <Card className="p-4 sm:p-6">
+        <h2 className="font-bold">Informações complementares (opcionais)</h2>
+        <p className="mt-1 text-sm text-ink-soft">Abra apenas os tópicos que você conhece. Pode deixar qualquer campo vazio e gerar seu PDF a qualquer momento.</p>
+        <Button type="submit" size="lg" className="mt-4 w-full" disabled={busy || invalid.length > 0}>{busy ? 'Enviando...' : 'Gerar meu PDF'}</Button>
+        {invalid.length > 0 && <p className="mt-2 text-sm text-bad-700" role="alert">Revise os números inválidos antes de gerar.</p>}
+      </Card>
       {blocks.map((b, bi) => (
-        <Card key={b.id} className="p-5 sm:p-6">
+        <details key={b.id} className="card p-4 sm:p-6"><summary className="cursor-pointer rounded-md focus-visible:ring-2">
           <p className="text-xs font-bold uppercase tracking-wider text-brand">Bloco {bi + 1} de {blocks.length}</p>
-          <h2 className="mt-1 text-xl font-bold">{b.title}</h2>
+          <span className="ml-2 font-bold">{b.title}</span></summary>
           <p className="mt-1 text-sm text-ink-soft">{b.intro}</p>
           {b.id === 'b_numeros' ? (
             <div className="mt-4 space-y-4">
@@ -159,7 +158,7 @@ export function Deepening({ answers, onSubmit }: { answers: Answers; onSubmit: (
               ))}
             </div>
           )}
-        </Card>
+        </details>
       ))}
       {gaps.length > 0 && (
         <p className="rounded-xl bg-canvas p-3 text-sm text-ink-soft">
@@ -167,8 +166,8 @@ export function Deepening({ answers, onSubmit }: { answers: Answers; onSubmit: (
         </p>
       )}
       <div className="flex flex-col gap-3 sm:flex-row">
-        <Button variant="secondary" onClick={() => setMode('escolha')}>Voltar</Button>
-        <Button type="submit" size="lg" disabled={invalid.length > 0}>Gerar meu plano</Button>
+        <Button variant="secondary" disabled={busy} onClick={() => setMode('escolha')}>Voltar</Button>
+        <Button type="submit" size="lg" disabled={busy || invalid.length > 0}>{busy ? 'Enviando...' : 'Gerar meu PDF'}</Button>
       </div>
     </form>
   );

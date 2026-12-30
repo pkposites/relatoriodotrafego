@@ -61,10 +61,9 @@ function useTurnstile(enabled: boolean) {
 }
 
 const STEPS = [
-  'Pagamento em ambiente da plataforma de pagamento. A confirmação vem da própria plataforma, não deste site.',
-  'Aprofundamento opcional: gere com o que já informou ou responda blocos curtos (pule o que não souber).',
-  'O sistema monta e confere o plano. Só mostramos “pronto” quando o PDF existe e passou na verificação.',
-  'Download protegido do PDF. Se algo falhar, avisamos com honestidade e indicamos o suporte.',
+  'Confirme o pagamento na Cakto e volte ao pedido, neste navegador.',
+  'Gere seu PDF com as respostas do diagnóstico ou adicione informações opcionais.',
+  'Aguarde a conferência e baixe o PDF em Meus pedidos.',
 ];
 
 export default function Checkout() {
@@ -84,7 +83,11 @@ export default function Checkout() {
   const needsHuman = !IS_DEMO && !!TURNSTILE_SITE_KEY;
   const human = useTurnstile(needsHuman);
   const free = IS_FREE && product.id === 'plano';
-  const steps = free ? FREE_STEPS : STEPS;
+  const specialist = product.id === 'especialista';
+  const steps = free ? FREE_STEPS : specialist ? [
+    'Pagamento em ambiente da plataforma de pagamento. A confirmação vem da própria plataforma.',
+    'Robson combina pelo WhatsApp o envio dos materiais e a leitura do seu caso.',
+  ] : STEPS;
   const optionalPurchaseMeasurement = PURCHASE_CONSENT_ON && !IS_DEMO && !free && product.id === 'plano';
   const recovering = !IS_DEMO && !free && quiz?.completedAt
     ? findRecoverablePaidOrder(loadOrders(), APP_ENV, quiz.sessionId, product.id === 'especialista' ? 'especialista' : 'plano')
@@ -187,7 +190,7 @@ export default function Checkout() {
         <Card className="p-6">
           <h1 className="text-2xl font-bold">{product.name}</h1>
           <p className="mt-1 text-ink-soft">{product.tagline}</p>
-          <h2 className="mt-6 font-bold">{free ? 'Como funciona' : 'Como funciona depois do pagamento'}</h2>
+          <h2 className="mt-6 font-bold">{free || specialist ? 'Como funciona' : 'Seu PDF em 3 etapas'}</h2>
           <ol className="mt-2 space-y-2 text-sm">
             {steps.map((s, i) => (
               <li key={s} className="flex gap-3">
@@ -213,7 +216,7 @@ export default function Checkout() {
               <p className="mt-1 text-xs text-ink-mute">Usado para identificar o pedido e oferecer suporte. Não é enviado à IA. O acesso ficará salvo neste navegador.</p>
             </div>
           )}
-          {optionalPurchaseMeasurement && <fieldset className="mt-4 rounded-xl border border-line p-3 text-sm text-ink-soft">
+          {optionalPurchaseMeasurement && <fieldset className="mt-4 rounded-lg border border-line p-3 text-sm leading-relaxed text-ink-soft">
             <legend className="px-1 font-semibold text-ink">Publicidade (opcional)</legend>
             <label className="flex items-start gap-2">
               <input type="checkbox" className="mt-1" checked={purchaseOptIn} disabled={busy} onChange={(e) => { optInWithdrawn.current = !e.target.checked; setPurchaseOptIn(e.target.checked); }} />
@@ -222,7 +225,7 @@ export default function Checkout() {
             <p className="mt-2">Não enviamos seu e-mail, telefone ou respostas do diagnóstico para essa medição. Não marcar esta opção não altera o preço, a compra, o pagamento nem o acesso. A autorização pode ser retirada a qualquer momento em Meus pedidos ou nas preferências de cookies. O repasse é feito apenas quando o pagamento é confirmado e a autorização continua válida no servidor.</p>
           </fieldset>}
           {needsHuman && <div ref={human.ref} className="mt-4 min-h-[65px]" />}
-          {!IS_DEMO && <div className="mt-5 rounded-xl border border-line p-3 text-sm text-ink-soft">
+          {!IS_DEMO && <div className="mt-5 text-xs leading-relaxed text-ink-soft">
             <p>Fornecedor: QVN Ads — CNPJ 31.535.502/0001-40.</p>
             <p className="mt-1">Antes de continuar, leia os <Link to="/termos" target="_blank" rel="noopener" className="font-semibold text-brand hover:underline">Termos de uso</Link> e o <Link to="/privacidade" target="_blank" rel="noopener" className="font-semibold text-brand hover:underline">Aviso de privacidade</Link>.</p>
             <p className="mt-1">Dúvidas ou reembolso: <SupportLink />.</p>
